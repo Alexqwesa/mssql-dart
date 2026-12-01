@@ -32,6 +32,7 @@ final class NativeTlsTransport {
   StackTrace? _failureStack;
   var _closed = false;
   var _ended = false;
+  var _writeNeedsInput = false;
 
   NativeTlsTransport({
     required this._socket,
@@ -70,13 +71,15 @@ final class NativeTlsTransport {
 
   void _schedule() {
     if (_runner != null || _closed || _failure != null) return;
+    if (_writeNeedsInput && _incoming.isEmpty && !_ended) return;
     _runner = _run().whenComplete(() {
       _runner = null;
       // Input can arrive in the tiny gap while the previous runner is still
       // completing. Writes can be queued in the same gap after their previous
       // completer fires. Schedule either kind of work so neither is stranded.
       if (!_closed &&
-          (_incoming.isNotEmpty ||
+          (_ended ||
+              _incoming.isNotEmpty ||
               _activeWrite != null ||
               _urgentWrites.isNotEmpty ||
               _writes.isNotEmpty)) {
@@ -92,6 +95,7 @@ final class NativeTlsTransport {
 
         while (_incoming.isNotEmpty) {
           final input = _incoming.removeFirst();
+          _writeNeedsInput = false;
           final feed = _engine.feedEncrypted(input);
           if (feed.consumed < 0 || feed.consumed > input.length) {
             throw StateError(
@@ -101,6 +105,7 @@ final class NativeTlsTransport {
           _checkResult(feed.code, 'TLS input');
           progressed = true;
           await _flushCiphertext();
+          if (_closed) return;
           _emitPlaintext();
           if (feed.consumed < input.length) {
             if (feed.consumed == 0) {
@@ -111,11 +116,12 @@ final class NativeTlsTransport {
         }
 
         final active = _activeWrite ??= _takeWrite();
-        if (active != null) {
+        if (active != null && !_writeNeedsInput) {
           var code = _engine.hasPendingWrite
               ? _engine.retryWrite()
               : _engine.writePacket(active.packet);
           await _flushCiphertext();
+          if (_closed) return;
           _emitPlaintext();
           // A memory-BIO write may report WANT_READ before the ciphertext it
           // produced is flushed. Retry once after that local progress; later
@@ -123,6 +129,7 @@ final class NativeTlsTransport {
           if (code == _wantInput || code == _wantOutput) {
             code = _engine.retryWrite();
             await _flushCiphertext();
+            if (_closed) return;
             _emitPlaintext();
           }
           progressed = true;
@@ -134,18 +141,20 @@ final class NativeTlsTransport {
           if (code != _wantInput && code != _wantOutput) {
             _checkResult(code, 'TLS packet write');
           }
-          // WANT_INPUT has no local progress until the reader queues bytes.
-          // WANT_OUTPUT has already been drained; retry only after new work.
+          _writeNeedsInput = code == _wantInput;
           break;
         }
 
         await _flushCiphertext();
+        if (_closed) return;
         _emitPlaintext();
         if (!progressed) break;
       }
-      if (_ended && _activeWrite == null && _incoming.isEmpty) {
-        _fail(StateError('TLS peer closed while the connection was active.'),
-            StackTrace.current);
+      if (!_closed && _ended && _incoming.isEmpty) {
+        _fail(
+          StateError('TLS peer closed while the connection was active.'),
+          StackTrace.current,
+        );
       }
     } catch (error, stackTrace) {
       _fail(error, stackTrace);
@@ -186,7 +195,7 @@ final class NativeTlsTransport {
   }
 
   void _fail(Object error, StackTrace stackTrace) {
-    if (_failure != null) return;
+    if (_closed) return;
     _failure = error;
     _failureStack = stackTrace;
     _closed = true;

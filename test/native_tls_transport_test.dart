@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
@@ -9,6 +10,53 @@ import 'package:test/test.dart';
 import 'helpers/tds_socket.dart';
 
 void main() {
+  for (final peerCloses in [false, true]) {
+    test(
+      'blocked TLS write waits for ${peerCloses ? "EOF" : "peer input"}',
+      () async {
+        final pair = await TdsSocketPair.open();
+        final engine = _WaitingTlsDriver();
+        final transport = NativeTlsTransport(
+          socket: pair.client,
+          reader: ChunkedStreamReader(pair.client),
+          engine: engine,
+        )..start();
+        final subscription = transport.plaintext.listen(
+          (_) {},
+          onError: (_) {},
+        );
+        addTearDown(() async {
+          await transport.close();
+          await subscription.cancel();
+          await pair.close();
+        });
+        final write = transport.writePacket(Uint8List.fromList([1]));
+        final result = expectLater(
+          write,
+          peerCloses
+              ? throwsA(
+                  isA<StateError>().having(
+                    (e) => e.message,
+                    'message',
+                    contains('peer closed'),
+                  ),
+                )
+              : completes,
+        );
+        await engine.waiting.future;
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.retriesBeforeInput, 1);
+        if (peerCloses) {
+          await pair.server.close();
+        } else {
+          pair.server.add([42]);
+          await pair.server.flush();
+        }
+        await result.timeout(const Duration(seconds: 2));
+      },
+    );
+  }
+
   test('write queued during runner completion is not stranded', () async {
     final pair = await TdsSocketPair.open();
     final engine = _ScriptedTlsDriver();
@@ -36,6 +84,34 @@ void main() {
   });
 }
 
+final class _WaitingTlsDriver extends _ScriptedTlsDriver {
+  final waiting = Completer<void>();
+  var retriesBeforeInput = 0;
+  var receivedInput = false;
+
+  @override
+  bool get hasPendingWrite => waiting.isCompleted;
+
+  @override
+  int writePacket(Uint8List packet) {
+    waiting.complete();
+    return 1;
+  }
+
+  @override
+  int retryWrite() {
+    if (receivedInput) return 0;
+    if (++retriesBeforeInput > 1) throw StateError('retried without input');
+    return 1;
+  }
+
+  @override
+  NativeTlsFeed feedEncrypted(Uint8List bytes) {
+    receivedInput = true;
+    return NativeTlsFeed(0, bytes.length);
+  }
+}
+
 final class _ScriptedTlsDriver implements NativeTlsDriver {
   final Queue<Uint8List> _encrypted = Queue();
   var _insideCall = false;
@@ -54,9 +130,9 @@ final class _ScriptedTlsDriver implements NativeTlsDriver {
 
   @override
   NativeTlsRead drainEncrypted({int capacity = 16384}) => _call(() {
-        if (_encrypted.isEmpty) return NativeTlsRead(0, Uint8List(0));
-        return NativeTlsRead(0, _encrypted.removeFirst());
-      });
+    if (_encrypted.isEmpty) return NativeTlsRead(0, Uint8List(0));
+    return NativeTlsRead(0, _encrypted.removeFirst());
+  });
 
   @override
   NativeTlsFeed feedEncrypted(Uint8List bytes) =>
@@ -83,10 +159,10 @@ final class _ScriptedTlsDriver implements NativeTlsDriver {
 
   @override
   int writePacket(Uint8List packet) => _call(() {
-        writes++;
-        _encrypted.add(Uint8List.fromList(packet));
-        return 0;
-      });
+    writes++;
+    _encrypted.add(Uint8List.fromList(packet));
+    return 0;
+  });
 
   @override
   void dispose() {}
