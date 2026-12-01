@@ -270,15 +270,18 @@ List<int> _doneToken({int flags = doneFlagFinal, int rowCount = 0}) {
   return out.toBytes();
 }
 
-Uint8List _oneIntRow() {
-  final name = ucs2('n');
+List<int> scriptedIntResult(String column) =>
+    [..._oneIntRow(column), ..._doneToken()];
+
+Uint8List _oneIntRow([String column = 'n']) {
+  final name = ucs2(column);
   final out = BytesBuilder(copy: false);
   out.addByte(tokenColMetadata);
   writeUint16LE(out, 1);
   writeUint32LE(out, 0);
   writeUint16LE(out, 0);
   out.addByte(typeInt4);
-  out.addByte(1);
+  out.addByte(column.length);
   out.add(name);
   out.addByte(tokenRow);
   writeUint32LE(out, 1);

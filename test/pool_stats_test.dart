@@ -1,12 +1,49 @@
 import 'package:mssql_driver_with_native_tls/mssql_driver_with_native_tls.dart';
 import 'package:test/test.dart';
 
+import 'helpers/scripted_tds_server.dart';
+
 /// Offline pool observability surface (stats snapshot + event wiring).
 ///
 /// Pattern source: node-mssql / tarn `pool.size` / `available` / `pending` /
 /// `borrowed` plus lifetime counters for LAN ops dashboards.
 
 void main() {
+  test('shutdown during release closes the connection after a successful reset',
+      () async {
+    late MssqlPool pool;
+    late Future<void> closing;
+    final server = await ScriptedTdsServer.bind(
+      ScriptedFault.none,
+      replyBuilder: (_) {
+        closing = pool.close();
+        return scriptedIntResult('ok');
+      },
+    );
+    addTearDown(server.close);
+    pool = MssqlPool(MssqlPoolConfig(
+      host: '127.0.0.1',
+      port: server.port,
+      user: 'test',
+      password: 'test',
+      encrypt: false,
+      max: 1,
+    ));
+    final conn = await pool.acquire();
+    addTearDown(conn.close);
+    final waiter = expectLater(pool.acquire(), throwsA(isA<MssqlException>()));
+    await pool.release(conn);
+    await closing;
+    await waiter;
+    expect(server.sqlTexts.single, contains('SELECT 1 AS ok'));
+    expect(pool.stats.resetFailures, 0);
+    expect(pool.stats.destroyed, 1);
+    expect(pool.stats.idle, 0);
+    expect(pool.stats.total, 0);
+    expect(conn.isOpen, isFalse);
+    await server.sessionDone.timeout(const Duration(seconds: 2));
+  });
+
   group('MssqlPoolStats', () {
     test('empty pool reports zeros', () {
       final pool = MssqlPool(const MssqlPoolConfig(

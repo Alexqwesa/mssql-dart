@@ -674,14 +674,20 @@ class MssqlPool {
       }
     }
 
+    // close() can run while the session or database reset is in flight.
+    if (_closed) {
+      _accountDestroyed();
+      await conn.close();
+      return;
+    }
     _released++;
-    _emit(MssqlPoolEventKind.released);
 
     // Hand off to the next waiter first.
     while (_pending.isNotEmpty) {
       final completer = _pending.removeAt(0);
       if (!completer.isCompleted) {
         completer.complete(conn);
+        _emit(MssqlPoolEventKind.released);
         _noteAcquired();
         return;
       }
@@ -689,6 +695,7 @@ class MssqlPool {
 
     // No waiters — keep idle.
     _idle.add(_IdleEntry(conn));
+    _emit(MssqlPoolEventKind.released);
   }
 
   // ── Convenience query methods ──────────────────────────────────────────────
