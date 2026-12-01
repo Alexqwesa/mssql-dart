@@ -48,7 +48,7 @@ endpoint rejects cleartext.
 | --- | --- | --- |
 | Connection lifecycle | `connection_live_test.dart`, `connection_lifecycle_test.dart`, `connection_failures_live_test.dart` | Open/close, busy guards, wrong credentials, missing database, DNS and refused endpoint failures |
 | CRUD and SQL semantics | `crud_live_test.dart`, `scenarios_test.dart`, `integration_test.dart` | DDL/DML, parameterized CRUD, streaming, multiple results |
-| Schema migrations | `ddl_migration_live_test.dart` | Dependent tables, indexes, views and procedures, cross-session visibility, failed migrations and retry, outer rollback of procedure DDL |
+| Schema migrations | `ddl_migration_live_test.dart` | Dependent tables, indexes, views and procedures, cross-session visibility, failed migrations and retry, schema changes blocked by writers, outer rollback of procedure DDL |
 | Concurrent writes | `concurrent_writes_live_test.dart` | Last-unit reservations, stale rowversion edits and deletes, duplicate business keys, lock timeouts, snapshot conflicts and deadlock recovery |
 | SQL types | `types_test.dart`, `legacy_types_test.dart`, `typed_values_live_test.dart`, `tls_types_test.dart` | Numeric boundaries, temporal types, PLP, XML, GUID, money, rowversion, legacy types |
 | Unicode and hostile values | `unicode_parameters_live_test.dart` | Multilingual UTF-16, combining forms, supplementary characters, representative injection strings as parameters |

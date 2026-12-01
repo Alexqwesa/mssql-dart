@@ -76,6 +76,49 @@ SELECT is_unique FROM sys.indexes WHERE object_id = OBJECT_ID('live_test.invoice
   );
 
   test(
+    'a migration blocked by a writer times out and succeeds on retry',
+    () async {
+      await writer.execute('''
+CREATE TABLE live_test.shipment (id int PRIMARY KEY, units int NOT NULL);
+INSERT INTO live_test.shipment VALUES (1, 5), (2, 8);
+''');
+      const migrate =
+          'ALTER TABLE live_test.shipment '
+          'ADD dispatched bit NOT NULL DEFAULT 0';
+      await reader.execute('SET LOCK_TIMEOUT 500');
+
+      await writer.transaction((tx) async {
+        expect(
+          await tx.execute(
+            'UPDATE live_test.shipment SET units = 6 WHERE id = 1',
+          ),
+          1,
+        );
+        await expectLater(
+          reader.execute(migrate),
+          throwsA(
+            isA<MssqlException>().having((e) => e.errorCode, 'SQL error', 1222),
+          ),
+        );
+        final state = await tx.query('''
+SELECT COL_LENGTH('live_test.shipment', 'dispatched'), units
+FROM live_test.shipment WHERE id = 1
+''');
+        expect(state.single.values, [null, 6]);
+      });
+
+      await reader.execute(migrate);
+      final shipped = await writer.query(
+        'SELECT id, units, dispatched FROM live_test.shipment ORDER BY id',
+      );
+      expect(shipped.rows.map((row) => row.values), [
+        [1, 6, false],
+        [2, 8, false],
+      ]);
+    },
+  );
+
+  test(
     'failed migration rolls back schema and data and can be retried',
     () async {
       await writer.execute(
