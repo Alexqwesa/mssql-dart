@@ -2,11 +2,31 @@ import 'package:http/http.dart' as http;
 import 'package:mssql_driver_with_native_tls/mssql_driver_with_native_tls.dart';
 import 'package:test/test.dart';
 
+import 'helpers/scripted_tds_server.dart';
+
 /// Offline Azure AD token response parsing (no network).
 ///
 /// Complements Login7 FedAuth encode tests — token acquisition HTTP is mocked
 /// by feeding synthetic [http.Response] bodies into [AzureAdAuth.extractAccessToken].
 void main() {
+  test('Azure AD rejects the connection before LOGIN7 when TLS is unavailable',
+      () async {
+    final server = await ScriptedTdsServer.bind(ScriptedFault.none);
+    addTearDown(server.close);
+    await expectLater(
+      MssqlConnection.connectAzureAd(
+        host: '127.0.0.1',
+        port: server.port,
+        azureAdAuth: AzureAdAuth.fromToken('test-token'),
+      ),
+      throwsA(isA<MssqlException>().having(
+        (e) => e.message, 'message', contains('requires TLS'),
+      )),
+    );
+    await server.sessionDone.timeout(const Duration(seconds: 2));
+    expect(server.loginPackets, 0);
+  });
+
   group('AzureAdAuth.extractAccessToken', () {
     test('reads access_token from 200 JSON body', () {
       final token = AzureAdAuth.extractAccessToken(

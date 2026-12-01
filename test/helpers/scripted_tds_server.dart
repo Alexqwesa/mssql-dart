@@ -43,10 +43,12 @@ class ScriptedTdsServer {
   final List<String> sqlTexts = <String>[];
   final List<Socket> _sockets = <Socket>[];
   int commitPackets = 0;
+  int loginPackets = 0;
   int attentionPackets = 0;
   int bulkPackets = 0;
 
   int get port => listener.port;
+  Future<void> get sessionDone => _session;
 
   late final Future<void> _session = _serve();
 
@@ -92,6 +94,7 @@ class ScriptedTdsServer {
 
       final login = await _readPacket(reader);
       if (login == null || login.type != packLogin7) return;
+      loginPackets++;
       client.add(tdsPacket(
         type: packReply,
         body: _loginAckDone(database: 'master'),

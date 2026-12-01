@@ -1051,6 +1051,7 @@ class MssqlConnection {
       unawaited(_forceClose());
       throw MssqlException('TCP connect failed: $e');
     } on MssqlException {
+      await _forceClose();
       rethrow;
     } catch (error) {
       unawaited(_forceClose());
@@ -1150,12 +1151,11 @@ class MssqlConnection {
     // encryptOn (0x01) = request TLS for the whole session.
     // Do not advertise encryptOff and then upgrade. If the server requires
     // encryption, fail with a clear error instead.
-    final wantEncrypt =
-        (_encrypt || _azureAdAuth != null) ? encryptOn : encryptNotSupported;
+    final requireTls = _encrypt || _azureAdAuth != null;
 
     await Prelogin.send(
       _buf,
-      requestEncrypt: wantEncrypt,
+      requestEncrypt: requireTls ? encryptOn : encryptNotSupported,
       fedAuthRequired: _azureAdAuth != null,
       instanceName: _instanceName,
     );
@@ -1163,7 +1163,7 @@ class MssqlConnection {
 
     // 3. TLS upgrade only when the client requested encryption.
     if (prelogin.requiresTls) {
-      if (!_encrypt && _azureAdAuth == null) {
+      if (!requireTls) {
         throw MssqlException(
           'Server requires encryption, but encrypt: false was set. '
           'Pass encrypt: true (and trustServerCertificate: true for '
@@ -1171,10 +1171,10 @@ class MssqlConnection {
         );
       }
       await _upgradeTls();
-    } else if (_encrypt && _azureAdAuth == null) {
+    }
+    if (requireTls && !_buf.isTls) {
       throw MssqlException(
-        'Server does not support encryption. '
-        'Pass encrypt: false for local LAN / Docker instances without TLS.',
+        'Server does not support encryption. This login requires TLS.',
       );
     }
 
