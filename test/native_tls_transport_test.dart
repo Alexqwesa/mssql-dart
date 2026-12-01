@@ -10,6 +10,42 @@ import 'package:test/test.dart';
 import 'helpers/tds_socket.dart';
 
 void main() {
+  for (final tail in [0, 17]) {
+    test(
+      'TLS input crosses full read windows with a $tail-byte tail',
+      () async {
+        final pair = await TdsSocketPair.open();
+        addTearDown(pair.close);
+        final bytes = Uint8List.fromList(
+          List.generate(2 * 64 * 1024 + tail, (i) => i % 251),
+        );
+        final engine = _RecordingTlsDriver();
+        final transport = NativeTlsTransport(
+          socket: pair.client,
+          reader: ChunkedStreamReader(Stream.value(bytes)),
+          engine: engine,
+        );
+        final done = expectLater(
+          transport.plaintext,
+          emitsInOrder([
+            emitsError(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('peer closed'),
+              ),
+            ),
+            emitsDone,
+          ]),
+        );
+        transport.start();
+        await done.timeout(const Duration(seconds: 2));
+        expect(engine.feeds, greaterThan(1));
+        expect(engine.received.takeBytes(), bytes);
+      },
+    );
+  }
+
   for (final peerCloses in [false, true]) {
     test(
       'blocked TLS write waits for ${peerCloses ? "EOF" : "peer input"}',
@@ -82,6 +118,18 @@ void main() {
     expect(engine.writes, 2);
     expect(engine.overlapped, isFalse);
   });
+}
+
+final class _RecordingTlsDriver extends _ScriptedTlsDriver {
+  final received = BytesBuilder();
+  var feeds = 0;
+
+  @override
+  NativeTlsFeed feedEncrypted(Uint8List bytes) {
+    feeds++;
+    received.add(bytes);
+    return NativeTlsFeed(0, bytes.length);
+  }
 }
 
 final class _WaitingTlsDriver extends _ScriptedTlsDriver {

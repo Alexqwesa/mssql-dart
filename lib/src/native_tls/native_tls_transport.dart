@@ -57,10 +57,16 @@ final class NativeTlsTransport {
 
   Future<void> _readCiphertext() async {
     try {
-      await for (final chunk in _reader.readStream(0x7fffffff)) {
-        if (chunk.isEmpty) continue;
-        _incoming.add(Uint8List.fromList(chunk));
-        _schedule();
+      const window = 64 * 1024;
+      while (!_closed) {
+        var received = 0;
+        await for (final chunk in _reader.readStream(window)) {
+          received += chunk.length;
+          _incoming.add(Uint8List.fromList(chunk));
+          _schedule();
+        }
+        // readStream also completes at the requested length on an open socket.
+        if (received < window) break;
       }
       _ended = true;
       _schedule();
