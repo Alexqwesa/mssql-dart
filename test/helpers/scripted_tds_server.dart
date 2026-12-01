@@ -14,6 +14,7 @@ enum ScriptedFault {
   loginStall,
   afterFirstRowDrop,
   afterFirstRowStall,
+  afterFirstRowAck,
   bulkDrop,
   bulkStall,
   attentionDrop,
@@ -116,6 +117,25 @@ class ScriptedTdsServer {
         if (_faultOn(packet, sql)) {
           if (_drops) client.destroy();
           return;
+        }
+        if (fault == ScriptedFault.afterFirstRowAck) {
+          if (packet.type == packAttention) {
+            client.add(tdsPacket(
+              type: packReply,
+              body: _doneToken(flags: doneFlagAttn),
+            ));
+            await client.flush();
+            continue;
+          }
+          if (sqlTexts.length == 1) {
+            client.add(tdsPacket(
+              type: packReply,
+              body: _oneIntRow(),
+              eom: false,
+            ));
+            await client.flush();
+            continue;
+          }
         }
         if (fault == ScriptedFault.attentionDrop ||
             fault == ScriptedFault.attentionStall) {

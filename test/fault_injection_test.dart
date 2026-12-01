@@ -24,6 +24,44 @@ Future<MssqlConnection> _connect(
 
 void main() {
   group('offline network faults', () {
+    test('stream deadline reports a timeout after a row and reuses the session',
+        () async {
+      final server =
+          await ScriptedTdsServer.bind(ScriptedFault.afterFirstRowAck);
+      addTearDown(server.close);
+      final conn = await _connect(server);
+      addTearDown(conn.close);
+      final values = <Object?>[];
+      await expectLater(
+        conn.queryStream('SELECT 1').forEach((row) => values.add(row['n'])),
+        throwsA(isA<MssqlException>().having(
+          (e) => e.message, 'message', contains('Query timed out'),
+        )),
+      );
+      expect(values, [1]);
+      expect(server.attentionPackets, 1);
+      await conn.query('SELECT 2');
+      expect(server.sqlTexts.last, 'SELECT 2');
+    });
+
+    test('stream deadline closes the session when Attention has no ACK',
+        () async {
+      final server = await ScriptedTdsServer.bind(ScriptedFault.attentionStall);
+      addTearDown(server.close);
+      final conn = await _connect(server, queryTimeout: null);
+      addTearDown(conn.close);
+      await expectLater(
+        conn.queryStream(
+          'SELECT 1', const {}, const Duration(milliseconds: 200),
+        ).drain<void>(),
+        throwsA(isA<MssqlException>().having(
+          (e) => e.message, 'message', contains('Query timed out'),
+        )),
+      ).timeout(const Duration(seconds: 15));
+      expect(server.attentionPackets, 1);
+      expect(conn.isOpen, isFalse);
+    });
+
     test('login drop fails before a session exists', () async {
       final server = await ScriptedTdsServer.bind(ScriptedFault.loginDrop);
       addTearDown(server.close);

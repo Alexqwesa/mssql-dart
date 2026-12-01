@@ -71,6 +71,8 @@ final class MssqlBulkOperation {
 /// await conn.close();
 /// ```
 class MssqlConnection {
+  static const _attentionAckTimeout = Duration(seconds: 10);
+
   String _host;
   InternetAddress? _resolvedAddress;
   int _port;
@@ -544,8 +546,9 @@ class MssqlConnection {
   /// async context (sends TDS Attention). Breaking out of the `await for`
   /// without cancel closes the connection to avoid protocol desync.
   ///
-  /// When [timeout] (or the connection [queryTimeout]) elapses, Attention is
-  /// sent so the stream can finish and the connection stay reusable.
+  /// When [timeout] (or the connection [queryTimeout]) elapses, the stream
+  /// ends with a timeout error even if it already emitted rows. The connection
+  /// can be reused after the server acknowledges Attention.
   ///
   /// ```dart
   /// await for (final row in conn.queryStream('SELECT * FROM bigTable')) {
@@ -562,32 +565,53 @@ class MssqlConnection {
     _busy = true;
     bool streamCompleted = false;
     final effective = timeout ?? _queryTimeout;
+    final tokens = _tokenStream();
     Timer? deadline;
+    Timer? ackDeadline;
+    Future<void>? attentionWrite;
+    MssqlException? timeoutError;
+    void abortStream() {
+      _connected = false;
+      _socket.destroy();
+    }
+
     try {
       await _send(sql, parameters);
       if (effective != null) {
         deadline = Timer(effective, () {
-          unawaited(_buf.sendAttention());
+          timeoutError = MssqlException(
+            'Query timed out after ${effective.inMilliseconds}ms',
+          );
+          ackDeadline = Timer(_attentionAckTimeout, abortStream);
+          if (!_buf.attentionSent) {
+            attentionWrite =
+                _buf.sendAttention().catchError((_) => abortStream());
+          }
         });
       }
-      await for (final (cols, values) in _tokenStream().streamQueryResponse()) {
-        yield MssqlRow(cols, values);
+      await for (final (cols, values) in tokens.streamQueryResponse()) {
+        if (timeoutError == null) yield MssqlRow(cols, values);
       }
       streamCompleted = true;
     } on MssqlProtocolLimitException {
       await _forceClose();
       rethrow;
+    } catch (_) {
+      if (timeoutError == null) rethrow;
+      streamCompleted = tokens.lastResponseCancelled;
     } finally {
       deadline?.cancel();
+      if (attentionWrite != null) await attentionWrite;
+      ackDeadline?.cancel();
       if (!streamCompleted && _connected) {
         // Caller broke out early — TDS buffer has unread tokens.
         // Kill the connection to prevent protocol desync and pool poisoning.
         // Prefer [cancel] instead of breaking when reuse is required.
-        _connected = false;
-        unawaited(_socket.close().catchError((_) {}));
+        abortStream();
       }
       _busy = false;
     }
+    if (timeoutError != null) throw timeoutError!;
   }
 
   /// Executes [sql] and returns the number of rows affected.
@@ -1402,7 +1426,7 @@ class MssqlConnection {
       try {
         await _buf.sendAttention();
         try {
-          await response.timeout(const Duration(seconds: 10));
+          await response.timeout(_attentionAckTimeout);
           acknowledged = true;
         } on MssqlProtocolLimitException {
           await _forceClose();
