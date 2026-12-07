@@ -245,6 +245,15 @@ Uint8List _loginAckDone({required String database}) {
   writeUint32LE(ack, 0x01000000);
   final ackBytes = ack.toBytes();
 
+  final out = BytesBuilder(copy: false);
+  out.addByte(tokenLoginAck);
+  writeUint16LE(out, ackBytes.length);
+  out.add(ackBytes);
+  out.add(scriptedDatabaseResult(database));
+  return out.toBytes();
+}
+
+Uint8List scriptedDatabaseResult(String database) {
   final env = BytesBuilder(copy: false);
   env.addByte(envDatabase);
   env.addByte(database.length);
@@ -254,9 +263,6 @@ Uint8List _loginAckDone({required String database}) {
   final envBytes = env.toBytes();
 
   final out = BytesBuilder(copy: false);
-  out.addByte(tokenLoginAck);
-  writeUint16LE(out, ackBytes.length);
-  out.add(ackBytes);
   out.addByte(tokenEnvChange);
   writeUint16LE(out, envBytes.length);
   out.add(envBytes);

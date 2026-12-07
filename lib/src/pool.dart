@@ -552,6 +552,7 @@ class MssqlPool {
 
   /// Opens the pool and pre-creates [config.min] connections.
   Future<void> open() async {
+    if (_closed) throw StateError('Pool is closed');
     _startIdleTimer();
     if (config.min > 0) {
       await Future.wait([
@@ -580,6 +581,11 @@ class MssqlPool {
       }
       if (config.validateOnAcquire) {
         final ok = await entry.connection.validate();
+        if (_closed) {
+          _accountDestroyed();
+          await entry.connection.close();
+          throw MssqlException('Pool closed');
+        }
         if (!ok) {
           _validationFailures++;
           _emit(MssqlPoolEventKind.validationFailed);
@@ -918,15 +924,21 @@ class MssqlPool {
 
   Future<void> _createAndIdle() async {
     _total++;
+    final MssqlConnection conn;
     try {
-      final conn = await _openConnection();
-      _created++;
-      _emit(MssqlPoolEventKind.created);
-      _idle.add(_IdleEntry(conn));
+      conn = await _openConnection();
     } catch (_) {
       _total--;
       rethrow;
     }
+    if (_closed) {
+      _accountDestroyed();
+      await conn.close();
+      throw MssqlException('Pool closed');
+    }
+    _created++;
+    _idle.add(_IdleEntry(conn));
+    _emit(MssqlPoolEventKind.created);
   }
 
   void _discard(MssqlConnection conn) {

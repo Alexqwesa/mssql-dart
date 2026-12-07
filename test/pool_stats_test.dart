@@ -44,6 +44,56 @@ void main() {
     await server.sessionDone.timeout(const Duration(seconds: 2));
   });
 
+  for (final prefill in [true, false]) {
+    test('shutdown during ${prefill ? "prefill" : "acquire"} closes late login', () async {
+      final server = await ScriptedTdsServer.bind(ScriptedFault.none);
+      addTearDown(server.close);
+      final pool = MssqlPool(MssqlPoolConfig(
+        host: '127.0.0.1', port: server.port, user: 'test', password: 'test',
+        encrypt: false, min: prefill ? 1 : 0, max: 1,
+      ));
+      final pending = expectLater(prefill ? pool.open() : pool.acquire(),
+          throwsA(isA<MssqlException>()));
+      await pool.close();
+      await pending;
+      expect(pool.stats.total, 0);
+      expect(pool.stats.idle, 0);
+      expect(server.loginPackets, 1);
+      await server.sessionDone.timeout(const Duration(seconds: 2));
+    });
+  }
+
+  for (final validating in [false, true]) {
+    test('shutdown during ${validating ? "idle validation" : "database reset"}', () async {
+      late MssqlPool pool;
+      late Future<void> closing;
+      final server = await ScriptedTdsServer.bind(ScriptedFault.none, replyBuilder: (index) {
+        if (!validating && index == 0) return scriptedIntResult('ok');
+        closing = pool.close();
+        return validating ? scriptedIntResult('ok') : scriptedDatabaseResult('tempdb');
+      });
+      addTearDown(server.close);
+      pool = MssqlPool(MssqlPoolConfig(
+        host: '127.0.0.1', port: server.port, user: 'test', password: 'test',
+        database: 'tempdb', encrypt: false, max: 1,
+        resetOnRelease: !validating, validateOnAcquire: validating,
+      ));
+      final conn = await pool.acquire();
+      await pool.release(conn);
+      if (validating) {
+        await expectLater(pool.acquire(), throwsA(isA<MssqlException>()));
+      } else {
+        expect(server.sqlTexts.last, 'USE [tempdb]');
+        expect(pool.stats.resetFailures, 0);
+      }
+      await closing;
+      expect(conn.isOpen, isFalse);
+      expect(pool.stats.total, 0);
+      expect(pool.stats.idle, 0);
+      await server.sessionDone.timeout(const Duration(seconds: 2));
+    });
+  }
+
   group('MssqlPoolStats', () {
     test('empty pool reports zeros', () {
       final pool = MssqlPool(const MssqlPoolConfig(
