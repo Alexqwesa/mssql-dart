@@ -421,6 +421,7 @@ jobs:
           mkdir -p build/apple-smoke/assets
           cp docker/live/certs/server.pem build/apple-smoke/assets/
           cp docker/live/certs/server.key build/apple-smoke/assets/
+          bash .github/tests/apple_smoke_certs.sh build/apple-smoke
           cd build/apple-smoke
           flutter pub get
       - name: Enable macOS network client
@@ -448,7 +449,10 @@ jobs:
           otool -l "$HELPER" | grep -A 5 LC_BUILD_VERSION
       - name: Run macOS Flutter smoke test
         working-directory: build/apple-smoke
-        run: flutter test integration_test/native_tls_smoke_test.dart -d macos
+        run: |
+          sudo security add-trusted-cert -d -r trustRoot -p ssl \
+            -k /Library/Keychains/System.keychain hostname-ca.der
+          flutter test integration_test/native_tls_smoke_test.dart -d macos
       - name: Inspect macOS native asset packaging
         if: always()
         run: |
@@ -492,6 +496,7 @@ jobs:
           mkdir -p build/apple-smoke/assets
           cp docker/live/certs/server.pem build/apple-smoke/assets/
           cp docker/live/certs/server.key build/apple-smoke/assets/
+          bash .github/tests/apple_smoke_certs.sh build/apple-smoke
           cd build/apple-smoke
           flutter pub get
       - name: Run iOS Simulator Flutter smoke test
@@ -503,6 +508,7 @@ jobs:
             python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for values in d.values() for x in values if "iPhone" in x["name"]))')
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl keychain "$DEVICE" add-root-cert hostname-ca.der
           flutter test integration_test/native_tls_smoke_test.dart -d "$DEVICE"
       - name: Build unsigned iOS device application
         working-directory: build/apple-smoke

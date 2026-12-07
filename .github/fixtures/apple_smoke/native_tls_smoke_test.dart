@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,7 +28,7 @@ void main() {
   });
 
   testWidgets('Apple system trust rejects an unknown CA', (_) async {
-    await withUntrustedTlsServer((port) async {
+    await withTlsServer('server', (port) async {
       await expectLater(
         _handshakePublicTls(
           'localhost',
@@ -50,15 +49,30 @@ void main() {
   testWidgets('Apple hostname policy rejects a mismatched certificate', (
     _,
   ) async {
-    await expectLater(
-      _handshakePublicTls('wrong.host.badssl.com')
-          .timeout(const Duration(seconds: 30)),
-      throwsA(isA<StateError>()),
-    );
+    await withTlsServer('hostname', (port) async {
+      Future<void> connect(String hostname) => _handshakePublicTls(
+        hostname,
+        port: port,
+        address: InternetAddress.loopbackIPv4,
+      ).timeout(const Duration(seconds: 30));
+
+      // Prove the same endpoint and chain are trusted for the correct hostname.
+      await connect('localhost');
+      await expectLater(
+        connect('mismatch.invalid'),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.toString(),
+            'error',
+            contains('Apple certificate trust evaluation failed'),
+          ),
+        ),
+      );
+    });
   });
 
   testWidgets('trustServerCertificate bypasses Apple trust', (_) async {
-    await withUntrustedTlsServer((port) async {
+    await withTlsServer('server', (port) async {
       await _handshakePublicTls(
         'localhost',
         port: port,
@@ -69,11 +83,12 @@ void main() {
   });
 }
 
-Future<void> withUntrustedTlsServer(
+Future<void> withTlsServer(
+  String certificateName,
   Future<void> Function(int port) test,
 ) async {
-  final certificate = await rootBundle.load('assets/server.pem');
-  final key = await rootBundle.load('assets/server.key');
+  final certificate = await rootBundle.load('assets/$certificateName.pem');
+  final key = await rootBundle.load('assets/$certificateName.key');
 
   final context = SecurityContext()
     ..useCertificateChainBytes(

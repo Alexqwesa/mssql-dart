@@ -20,3 +20,5 @@ flutter:
   assets:
     - assets/server.pem
     - assets/server.key
+    - assets/hostname.pem
+    - assets/hostname.key
