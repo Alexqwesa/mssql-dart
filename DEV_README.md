@@ -254,3 +254,7 @@ dart run tool/update_native_tls_pins.dart --from-dir path/to/mssql-tls-artifacts
 # verify artifacts match the committed manifest (tags use --require-all)
 dart run tool/update_native_tls_pins.dart --from-dir path/to/mssql-tls-artifacts --check --require-all
 ```
+
+## Encrypted transfer benchmark
+
+With `MSSQL_HOST`, `MSSQL_PORT`, `MSSQL_USER`, and `MSSQL_PASSWORD` set for a test database, run `dart run tool/benchmark_tls_transfer.dart`. The default transfers 128 MiB in each direction over TLS using a session-local table. Pass a row count to change the workload. For the repository’s self-signed SQL Server fixture, set `MSSQL_TRUST_SERVER_CERTIFICATE=1`.
