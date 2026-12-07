@@ -91,7 +91,13 @@ final class NativeTlsTransport {
   Future<void> writePacket(Uint8List packet, {bool urgent = false}) {
     _checkOpen();
     final request = _WriteRequest(Uint8List.fromList(packet));
-    (urgent ? _urgentWrites : _writes).add(request);
+    // Reserve the first packet before yielding. Attention can overtake queued
+    // work, but must never precede the BCP packet already accepted for writing.
+    if (_activeWrite == null && _urgentWrites.isEmpty && _writes.isEmpty) {
+      _activeWrite = request;
+    } else {
+      (urgent ? _urgentWrites : _writes).add(request);
+    }
     _schedule();
     return request.done.future;
   }

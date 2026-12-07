@@ -154,6 +154,27 @@ void main() {
     );
   }
 
+  test(
+    'Attention follows the accepted write and precedes other queued writes',
+    () async {
+      final pair = await TdsSocketPair.open();
+      addTearDown(pair.close);
+      final transport = NativeTlsTransport(
+        socket: pair.client,
+        reader: ChunkedStreamReader(pair.client),
+        engine: _ScriptedTlsDriver(),
+      );
+      addTearDown(transport.close);
+      final reader = ChunkedStreamReader(pair.server);
+      await Future.wait([
+        transport.writePacket(Uint8List.fromList([1])),
+        transport.writePacket(Uint8List.fromList([2])),
+        transport.writePacket(Uint8List.fromList([3]), urgent: true),
+      ]);
+      expect(await reader.readChunk(3), [1, 3, 2]);
+    },
+  );
+
   test('write queued during runner completion is not stranded', () async {
     final pair = await TdsSocketPair.open();
     final engine = _ScriptedTlsDriver();
