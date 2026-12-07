@@ -144,6 +144,7 @@ jobs:
             build/flutter-smoke
           cp .github/fixtures/flutter_smoke/pubspec.yaml \
             build/flutter-smoke/pubspec.yaml
+          cp .github/fixtures/flutter_smoke/main.dart build/flutter-smoke/lib/main.dart
           mkdir -p build/flutter-smoke/integration_test
           cp .github/fixtures/flutter_smoke/native_tls_smoke_test.dart \
             build/flutter-smoke/integration_test/native_tls_smoke_test.dart
@@ -195,6 +196,7 @@ jobs:
             build/flutter-smoke
           Copy-Item .github/fixtures/flutter_smoke/pubspec.yaml `
             build/flutter-smoke/pubspec.yaml -Force
+          Copy-Item .github/fixtures/flutter_smoke/main.dart build/flutter-smoke/lib/main.dart -Force
           New-Item -ItemType Directory -Force `
             build/flutter-smoke/integration_test | Out-Null
           Copy-Item .github/fixtures/flutter_smoke/native_tls_smoke_test.dart `
@@ -207,6 +209,7 @@ jobs:
         shell: pwsh
         run: |
           flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $helper = Get-ChildItem build/windows -Recurse -Filter mssql_tls.dll |
             Where-Object { $_.FullName -match 'runner[\\/]Release' } |
             Select-Object -First 1
@@ -253,6 +256,7 @@ jobs:
             build/flutter-smoke
           cp .github/fixtures/flutter_smoke/pubspec.yaml \
             build/flutter-smoke/pubspec.yaml
+          cp .github/fixtures/flutter_smoke/main.dart build/flutter-smoke/lib/main.dart
           mkdir -p build/flutter-smoke/integration_test
           cp .github/fixtures/flutter_smoke/native_tls_smoke_test.dart \
             build/flutter-smoke/integration_test/native_tls_smoke_test.dart
@@ -410,6 +414,7 @@ jobs:
             build/apple-smoke
           cp .github/fixtures/apple_smoke/pubspec.yaml \
             build/apple-smoke/pubspec.yaml
+          cp .github/fixtures/flutter_smoke/main.dart build/apple-smoke/lib/main.dart
           mkdir -p build/apple-smoke/integration_test
           cp .github/fixtures/apple_smoke/native_tls_smoke_test.dart \
             build/apple-smoke/integration_test/native_tls_smoke_test.dart
@@ -480,6 +485,7 @@ jobs:
             build/apple-smoke
           cp .github/fixtures/apple_smoke/pubspec.yaml \
             build/apple-smoke/pubspec.yaml
+          cp .github/fixtures/flutter_smoke/main.dart build/apple-smoke/lib/main.dart
           mkdir -p build/apple-smoke/integration_test
           cp .github/fixtures/apple_smoke/native_tls_smoke_test.dart \
             build/apple-smoke/integration_test/native_tls_smoke_test.dart
