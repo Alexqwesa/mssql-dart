@@ -269,7 +269,7 @@ class TokenStream {
           if ((flags & doneFlagMore) == 0) {
             final attnAck = (flags & doneFlagAttn) != 0;
             if (attnAck) {
-              _buf.attentionSent = false;
+              _buf.acknowledgeAttention();
               lastResponseCancelled = true;
             }
 
@@ -377,7 +377,7 @@ class TokenStream {
           if ((flags & doneFlagMore) == 0) {
             final attnAck = (flags & doneFlagAttn) != 0;
             if (attnAck) {
-              _buf.attentionSent = false;
+              _buf.acknowledgeAttention();
               lastResponseCancelled = true;
             }
             if (errors.isNotEmpty) throw _buildError(errors);
@@ -442,7 +442,7 @@ class TokenStream {
           if ((flags & doneFlagMore) == 0) {
             final attnAck = (flags & doneFlagAttn) != 0;
             if (attnAck) {
-              _buf.attentionSent = false;
+              _buf.acknowledgeAttention();
               lastResponseCancelled = true;
             }
             if (_buf.attentionSent && !attnAck) {

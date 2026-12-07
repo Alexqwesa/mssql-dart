@@ -836,7 +836,7 @@ class MssqlConnection {
         cancellation.requestInFlight &&
         !cancellation.attentionDispatched) {
       cancellation.attentionDispatched = true;
-      await _buf.sendAttention();
+      await _sendExplicitAttention();
     }
     await cancellation.done.future;
   }
@@ -887,7 +887,7 @@ class MssqlConnection {
   /// / [queryStream] should finish after the server's Attention acknowledgement.
   /// For Bulk Load, prefer the operation-specific handle returned by
   /// [startBulkInsert]; this method delegates to that handle and waits until the
-  /// connection is reusable. Does not close the connection.
+  /// connection is reusable. An unacknowledged Attention closes the connection.
   Future<void> cancel() async {
     _assertOpen();
     if (!_busy) return;
@@ -896,8 +896,13 @@ class MssqlConnection {
       await _cancelBulk(bulk);
       return;
     }
-    await _buf.sendAttention();
+    await _sendExplicitAttention();
   }
+
+  Future<void> _sendExplicitAttention() => _buf.sendAttention(
+        timeout: _attentionAckTimeout,
+        abort: _abortQuery,
+      );
 
   /// The database currently active on this connection.
   ///

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -18,7 +19,23 @@ class TdsBuffer {
   final _wbuf = BytesBuilder(copy: false);
 
   /// Set by [sendAttention]; cleared when an Attention DONE token is parsed.
-  bool attentionSent = false;
+  bool _attentionSent = false;
+  bool get attentionSent => _attentionSent;
+  Completer<void>? _attentionWrite;
+  Timer? _attentionDeadline;
+
+  void acknowledgeAttention() {
+    _attentionSent = false;
+    _finishAttentionIfAcknowledged();
+  }
+
+  void _finishAttentionIfAcknowledged() {
+    if (!_attentionSent && (_attentionWrite?.isCompleted ?? false)) {
+      _attentionDeadline?.cancel();
+      _attentionDeadline = null;
+      _attentionWrite = null;
+    }
+  }
 
   // Read state, populated one TDS packet at a time.
   Uint8List _rbuf = Uint8List(0);
@@ -161,10 +178,31 @@ class TdsBuffer {
   ///
   /// Safe to call while a read is in progress (write path is independent).
   /// The server acknowledges with DONE where [doneFlagAttn] is set.
-  Future<void> sendAttention() async {
-    attentionSent = true;
-    beginPacket(packAttention);
-    await finishPacket(packAttention);
+  Future<void> sendAttention({Duration? timeout, void Function()? abort}) {
+    final pending = _attentionWrite;
+    if (pending != null) return pending.future;
+    final sent = _attentionWrite = Completer<void>();
+    _attentionSent = true;
+    if (timeout != null) {
+      _attentionDeadline = Timer(timeout, () {
+        abort?.call();
+        if (!sent.isCompleted) {
+          sent.completeError(TimeoutException('Attention write timed out', timeout));
+        }
+      });
+    }
+    Future<void>.sync(() async {
+      beginPacket(packAttention);
+      await finishPacket(packAttention);
+    }).then((_) {
+      if (!sent.isCompleted) sent.complete();
+      _finishAttentionIfAcknowledged();
+    }, onError: (Object error, StackTrace stack) {
+      _attentionDeadline?.cancel();
+      abort?.call();
+      if (!sent.isCompleted) sent.completeError(error, stack);
+    });
+    return sent.future;
   }
 
   // ── Read API ───────────────────────────────────────────────────────────────

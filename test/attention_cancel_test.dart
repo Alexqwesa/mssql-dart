@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:async/async.dart';
 import 'package:mssql_driver_with_native_tls/src/tds/buf.dart';
 import 'package:mssql_driver_with_native_tls/src/tds/constants.dart';
 import 'package:mssql_driver_with_native_tls/src/tds/token_stream.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/transport.dart';
 import 'package:test/test.dart';
 
 import 'helpers/tds_socket.dart';
@@ -124,11 +126,45 @@ void main() {
       expect(buf.attentionSent, isFalse);
     });
 
+    test('early ACK does not disarm deadline for a blocked Attention write', () async {
+      final pair = await TdsSocketPair.open();
+      addTearDown(pair.close);
+      final transport = _BlockedWrite();
+      final buf = TdsBuffer(pair.client)..replaceTransport(transport);
+      var aborted = false;
+      final sent = buf.sendAttention(timeout: const Duration(milliseconds: 30),
+          abort: () => aborted = true);
+      buf.acknowledgeAttention();
+      await expectLater(sent, throwsA(isA<TimeoutException>()));
+      expect(aborted, isTrue);
+      transport.release.complete();
+    });
+
+    for (final acknowledge in [true, false]) {
+      test('explicit Attention deadline monitors ACK after write (ack=$acknowledge)', () async {
+        final pair = await TdsSocketPair.open();
+        addTearDown(pair.close);
+        final buf = TdsBuffer(pair.client);
+        var aborted = false;
+        final write = buf.sendAttention(timeout: const Duration(milliseconds: 60),
+            abort: () => aborted = true);
+        expect(identical(write, buf.sendAttention()), isTrue);
+        await write;
+        if (acknowledge) {
+          await tdsSend(pair.server, tdsPacket(type: packReply, body: _doneAttn()));
+          await buf.beginRead();
+          await TokenStream(buf).drainUntilAttentionAck();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(aborted, !acknowledge);
+      });
+    }
+
     test('drainUntilAttentionAck after beginRead', () async {
       final pair = await TdsSocketPair.open();
       addTearDown(pair.close);
       final buf = TdsBuffer(pair.client);
-      buf.attentionSent = true;
+      await buf.sendAttention();
 
       await tdsSend(
         pair.server,
@@ -151,4 +187,18 @@ void main() {
       expect(buf.attentionSent, isFalse);
     });
   });
+}
+
+final class _BlockedWrite implements TdsTransport {
+  final release = Completer<void>();
+  @override
+  bool get isEncrypted => true;
+  @override
+  Stream<Uint8List> get incoming => const Stream.empty();
+  @override
+  Future<void> writePacket(Uint8List packet, {bool urgent = false}) => release.future;
+  @override
+  Future<void> writePackets(List<Uint8List> packets, {bool urgent = false}) => release.future;
+  @override
+  Future<void> close() async {}
 }
