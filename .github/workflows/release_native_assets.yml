@@ -72,6 +72,12 @@ jobs:
       - name: Stage artifacts for dart build hooks
         run: bash tool/stage_ci_native_tls.sh native-assets
 
+      - name: Pack release zips and binaries
+        run: bash tool/pack_release_native_tls.sh native-assets release-binaries
+
+      - name: Load the packaged Linux helper on glibc 2.36 before tagging
+        run: bash .github/tests/linux_glibc_236.sh release-binaries/mssql-tls-linux-x64.zip
+
       - run: dart pub get
 
       - name: Generate pins from this run's artifacts
@@ -110,11 +116,6 @@ jobs:
           git tag -a "$TAG" -m "Release $TAG" "$SHA"
           git push origin "refs/tags/${TAG}"
           echo "Pushed ${TAG} → ${SHA}"
-
-      # Upload the exact binaries that were hashed into the pin commit (do not
-      # rebuild). Publish verifies these Release assets, not a rebuild.
-      - name: Pack release zips and binaries
-        run: bash tool/pack_release_native_tls.sh native-assets release-binaries
 
       - name: Attest release zips and binaries
         uses: actions/attest@v4

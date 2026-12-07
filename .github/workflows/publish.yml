@@ -76,6 +76,10 @@ jobs:
             --check \
             --require-all
 
+      - name: Load the pinned Linux release on glibc 2.36 before publishing
+        if: startsWith(github.ref, 'refs/tags/')
+        run: bash .github/tests/linux_glibc_236.sh release-zips/mssql-tls-linux-x64.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: mssql-tls-linux-x64
