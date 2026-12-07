@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:mssql_driver_with_native_tls/mssql_driver_with_native_tls.dart';
+import 'package:mssql_driver_with_native_tls/src/query_deadline.dart';
 import 'package:test/test.dart';
 
 import 'helpers/scripted_tds_server.dart';
@@ -24,6 +27,36 @@ Future<MssqlConnection> _connect(
 
 void main() {
   group('offline network faults', () {
+    for (final stream in [true, false]) {
+      test('blocked query write is bounded (stream=$stream)', () async {
+        final server = await ScriptedTdsServer.bind(ScriptedFault.requestWriteStall);
+        addTearDown(server.close);
+        final conn = await _connect(server, queryTimeout: const Duration(milliseconds: 50));
+        addTearDown(conn.close);
+        final sql = 'x' * (8 * 1024 * 1024);
+        final result = stream ? conn.queryStream(sql).drain<void>() : conn.query(sql);
+        await expectLater(result, throwsA(isA<MssqlException>().having(
+          (e) => e.message, 'timeout', contains('Query timed out'),
+        ))).timeout(const Duration(seconds: 4));
+        expect(conn.isOpen, isFalse);
+      });
+    }
+
+    for (final blockWrite in [true, false]) {
+      test('cancellation deadline includes ${blockWrite ? "write" : "ACK"}', () async {
+        final stalled = Completer<void>();
+        var aborted = false;
+        final budget = QueryDeadline(null, () => aborted = true);
+        await expectLater(budget.cancel(
+          () => blockWrite ? stalled.future : Future<void>.value(),
+          blockWrite ? Future<void>.value() : stalled.future,
+          const Duration(milliseconds: 20),
+        ), throwsA(isA<TimeoutException>()));
+        expect(aborted, isTrue);
+        stalled.complete();
+      });
+    }
+
     test('stream deadline reports a timeout after a row and reuses the session',
         () async {
       final server =

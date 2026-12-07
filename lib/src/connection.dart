@@ -11,6 +11,7 @@ import 'isolation.dart';
 import 'native_tls/native_tls_bridge.dart';
 import 'params.dart';
 import 'protocol_limits.dart';
+import 'query_deadline.dart';
 import 'result.dart';
 import 'server_endpoint.dart';
 import 'tcp_options.dart';
@@ -494,10 +495,11 @@ class MssqlConnection {
     _assertNotBusy();
     _busy = true;
     try {
-      await _send(sql, parameters);
+      final budget = _queryDeadline(timeout);
+      await budget.send(() => _send(sql, parameters));
       final internal = await _awaitQuery(
         _tokenStream().processQueryResponse(),
-        timeout: timeout,
+        budget,
       );
       return MssqlResult(internal: internal);
     } catch (error) {
@@ -526,10 +528,11 @@ class MssqlConnection {
     _assertNotBusy();
     _busy = true;
     try {
-      await _send(sql, parameters);
+      final budget = _queryDeadline(timeout);
+      await budget.send(() => _send(sql, parameters));
       final sets = await _awaitQuery(
         _tokenStream().processAllQueryResponses(),
-        timeout: timeout,
+        budget,
       );
       return MssqlMultiResult(sets);
     } finally {
@@ -576,16 +579,17 @@ class MssqlConnection {
     }
 
     try {
-      await _send(sql, parameters);
+      final budget = _queryDeadline(timeout);
+      await budget.send(() => _send(sql, parameters));
       if (effective != null) {
-        deadline = Timer(effective, () {
+        deadline = Timer(budget.remaining!, () {
           timeoutError = MssqlException(
             'Query timed out after ${effective.inMilliseconds}ms',
           );
           ackDeadline = Timer(_attentionAckTimeout, abortStream);
           if (!_buf.attentionSent) {
             attentionWrite =
-                _buf.sendAttention().catchError((_) => abortStream());
+                _buf.sendAttention().timeout(_attentionAckTimeout).catchError((_) => abortStream());
           }
         });
       }
@@ -756,15 +760,16 @@ class MssqlConnection {
       cancellation.requestInFlight = true;
       cancellation.transferStarted.complete(true);
       try {
-        final fullySent = await BulkLoad.send(
+        final budget = _queryDeadline(timeout);
+        final fullySent = await budget.send(() => BulkLoad.send(
           _buf,
           cols,
           rows,
           shouldAbort: () => cancellation.requested,
-        );
+        ));
         final result = await _awaitQuery(
           tokenStream.processQueryResponse(),
-          timeout: timeout,
+          budget,
         );
         if (!fullySent || tokenStream.lastResponseCancelled) {
           throw const MssqlOperationCancelledException(
@@ -799,10 +804,11 @@ class MssqlConnection {
     final tokenStream = _tokenStream();
     cancellation.requestInFlight = true;
     try {
-      await RpcRequest.sendBatch(_buf, sql);
+      final budget = _queryDeadline(timeout);
+      await budget.send(() => RpcRequest.sendBatch(_buf, sql));
       final result = await _awaitQuery(
         tokenStream.processQueryResponse(),
-        timeout: timeout,
+        budget,
       );
       if (tokenStream.lastResponseCancelled) {
         throw const MssqlOperationCancelledException(
@@ -857,11 +863,12 @@ class MssqlConnection {
     _assertNotBusy();
     _busy = true;
     try {
-      await RpcRequest.sendProcedure(_buf, procedure, parameters);
+      final budget = _queryDeadline(timeout);
+      await budget.send(() => RpcRequest.sendProcedure(_buf, procedure, parameters));
       final ts = _tokenStream();
       final sets = await _awaitQuery(
         ts.processAllQueryResponses(),
-        timeout: timeout,
+        budget,
       );
       return MssqlProcedureResult(
         returnStatus: ts.lastReturnStatus,
@@ -1404,47 +1411,35 @@ class MssqlConnection {
     }
   }
 
-  /// Awaits a query response, applying [timeout] or the connection default.
-  ///
-  /// On timeout: send Attention, drain the in-flight response, then throw.
-  /// If Attention is not acknowledged, the connection is closed — it is no
-  /// longer safe to reuse.
-  Future<T> _awaitQuery<T>(
-    Future<T> response, {
-    Duration? timeout,
-  }) async {
-    final effective = timeout ?? _queryTimeout;
+  QueryDeadline _queryDeadline(Duration? timeout) =>
+      QueryDeadline(timeout ?? _queryTimeout, _abortQuery);
+
+  void _abortQuery() {
+    _connected = false;
+    _socket.destroy();
+  }
+
+  Future<T> _awaitQuery<T>(Future<T> response, QueryDeadline budget) async {
     try {
-      if (effective == null) return await response;
-      return await response.timeout(effective);
+      final remaining = budget.remaining;
+      if (remaining == null) return await response;
+      return await response.timeout(remaining);
     } on MssqlProtocolLimitException {
-      await _forceClose();
+      _abortQuery();
       rethrow;
     } on TimeoutException {
-      final timedOutAfter = effective!;
-      var acknowledged = false;
+      // The token parser clears attentionSent only after consuming DONE_ATTN.
+      final ack = response.then<void>((_) {}, onError: (Object error) {
+        if (error is MssqlProtocolLimitException || _buf.attentionSent) throw error;
+      });
       try {
-        await _buf.sendAttention();
-        try {
-          await response.timeout(_attentionAckTimeout);
-          acknowledged = true;
-        } on MssqlProtocolLimitException {
-          await _forceClose();
-          rethrow;
-        } on TimeoutException {
-          acknowledged = false;
-        } catch (error) {
-          // A parsed server token finished the response. A dead socket did not.
-          acknowledged = error is! StateError && error is! SocketException;
-        }
-      } catch (error) {
-        acknowledged = false;
-        if (error is MssqlProtocolLimitException) rethrow;
+        await budget.cancel(_buf.sendAttention, ack, _attentionAckTimeout);
+      } on MssqlProtocolLimitException {
+        rethrow;
+      } catch (_) {
+        // The failed cancellation has already destroyed the connection.
       }
-      if (!acknowledged) await _forceClose();
-      throw MssqlException(
-        'Query timed out after ${timedOutAfter.inMilliseconds}ms',
-      );
+      throw budget.timeoutError;
     }
   }
 

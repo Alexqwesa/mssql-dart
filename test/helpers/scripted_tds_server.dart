@@ -12,6 +12,7 @@ enum ScriptedFault {
   none,
   loginDrop,
   loginStall,
+  requestWriteStall,
   afterFirstRowDrop,
   afterFirstRowStall,
   afterFirstRowAck,
@@ -101,6 +102,8 @@ class ScriptedTdsServer {
         body: _loginAckDone(database: 'master'),
       ));
       await client.flush();
+
+      if (fault == ScriptedFault.requestWriteStall) return;
 
       while (true) {
         final packet = await _readPacket(reader);
