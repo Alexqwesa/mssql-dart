@@ -20,7 +20,17 @@ final class NativeTlsTransport {
   final Socket _socket;
   final ChunkedStreamReader<int> _reader;
   final NativeTlsDriver _engine;
-  final StreamController<Uint8List> _plaintext = StreamController();
+  static const _window = 64 * 1024;
+  late final StreamController<Uint8List> _plaintext = StreamController(
+    sync: true,
+    onListen: _resume,
+    onResume: _resume,
+    onCancel: close,
+  );
+  Completer<void>? _readReady;
+  var _drainRequested = false;
+  var _controlBytes = 0;
+  bool get _hasDemand => _plaintext.hasListener && !_plaintext.isPaused;
   final Queue<Uint8List> _incoming = Queue();
   final Queue<_WriteRequest> _urgentWrites = Queue();
   final Queue<_WriteRequest> _writes = Queue();
@@ -45,7 +55,38 @@ final class NativeTlsTransport {
   /// DER-encoded leaf certificate from the completed TLS session.
   Uint8List peerCertificateDer() => _engine.peerCertificateDer();
 
-  void start() => _readerTask ??= _readCiphertext();
+  void start() {
+    if (_readerTask != null) return;
+    _readerTask = _readCiphertext();
+    _socket.done.then(
+      (_) => close(),
+      onError: (Object error, StackTrace stack) {
+        _fail(error, stack);
+      },
+    );
+  }
+
+  void _resume() {
+    _drainRequested = true;
+    _signalReader();
+    _schedule();
+  }
+
+  void _signalReader() {
+    _readReady?.complete();
+    _readReady = null;
+  }
+
+  Future<void> _waitForDemand() async {
+    // Admit at most one ciphertext slice at a time. A write waiting on TLS
+    // control records can read one additional window while rows are paused.
+    while (!_closed &&
+        (_incoming.isNotEmpty ||
+            _runner != null ||
+            (!_hasDemand && !(_writeNeedsInput && _controlBytes < _window)))) {
+      await (_readReady ??= Completer<void>()).future;
+    }
+  }
 
   Future<void> writePacket(Uint8List packet, {bool urgent = false}) {
     _checkOpen();
@@ -57,16 +98,20 @@ final class NativeTlsTransport {
 
   Future<void> _readCiphertext() async {
     try {
-      const window = 64 * 1024;
+      await _waitForDemand();
       while (!_closed) {
         var received = 0;
-        await for (final chunk in _reader.readStream(window)) {
+        await for (final chunk in _reader.readStream(_window)) {
+          if (_closed) return;
           received += chunk.length;
+          if (!_hasDemand) _controlBytes += chunk.length;
           _incoming.add(Uint8List.fromList(chunk));
           _schedule();
+          await _waitForDemand();
+          if (_closed) return;
         }
         // readStream also completes at the requested length on an open socket.
-        if (received < window) break;
+        if (received < _window) break;
       }
       _ended = true;
       _schedule();
@@ -77,14 +122,17 @@ final class NativeTlsTransport {
 
   void _schedule() {
     if (_runner != null || _closed || _failure != null) return;
-    if (_writeNeedsInput && _incoming.isEmpty && !_ended) return;
-    _runner = _run().whenComplete(() {
+    if (_writeNeedsInput && _incoming.isEmpty && !_ended && !_drainRequested)
+      return;
+    _runner = Future.microtask(_run).whenComplete(() {
       _runner = null;
+      _signalReader();
       // Input can arrive in the tiny gap while the previous runner is still
       // completing. Writes can be queued in the same gap after their previous
       // completer fires. Schedule either kind of work so neither is stranded.
       if (!_closed &&
-          (_ended ||
+          (_drainRequested ||
+              _ended ||
               _incoming.isNotEmpty ||
               _activeWrite != null ||
               _urgentWrites.isNotEmpty ||
@@ -97,6 +145,7 @@ final class NativeTlsTransport {
   Future<void> _run() async {
     try {
       while (!_closed) {
+        _drainRequested = false;
         var progressed = false;
 
         while (_incoming.isNotEmpty) {
@@ -184,10 +233,13 @@ final class NativeTlsTransport {
   }
 
   void _emitPlaintext() {
-    while (true) {
+    while (_hasDemand && !_closed) {
       final read = _engine.readPlaintext();
       _checkResult(read.code, 'TLS plaintext read', allowWant: true);
-      if (read.bytes.isEmpty) break;
+      if (read.bytes.isEmpty) {
+        _controlBytes = 0;
+        break;
+      }
       _plaintext.add(read.bytes);
     }
   }
@@ -205,6 +257,8 @@ final class NativeTlsTransport {
     _failure = error;
     _failureStack = stackTrace;
     _closed = true;
+    _signalReader();
+    unawaited(_reader.cancel());
     _activeWrite?.done.completeError(error, stackTrace);
     _activeWrite = null;
     for (final request in [..._urgentWrites, ..._writes]) {
@@ -221,14 +275,16 @@ final class NativeTlsTransport {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _signalReader();
+    unawaited(_reader.cancel());
     final error = StateError('Native TLS transport is closed.');
     _activeWrite?.done.completeError(error);
     for (final request in [..._urgentWrites, ..._writes]) {
       request.done.completeError(error);
     }
     _engine.dispose();
-    await _plaintext.close();
-    await _socket.close();
+    unawaited(_plaintext.close());
+    _socket.destroy();
   }
 
   void _checkOpen() {

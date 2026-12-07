@@ -10,6 +10,47 @@ import 'package:test/test.dart';
 import 'helpers/tds_socket.dart';
 
 void main() {
+  test(
+    'paused TLS consumer bounds reads and resumes through 256 MiB',
+    () async {
+      const count = 8192;
+      const size = 32 * 1024;
+      var produced = 0;
+      Stream<Uint8List> source() async* {
+        final blocks = List.generate(
+          2,
+          (i) => Uint8List(size)..fillRange(0, size, i),
+        );
+        while (produced < count) {
+          yield blocks[produced++ % blocks.length];
+        }
+      }
+
+      final pair = await TdsSocketPair.open();
+      final transport = NativeTlsTransport(
+        socket: pair.client,
+        reader: ChunkedStreamReader(source()),
+        engine: _EchoTlsDriver(),
+      );
+      final rows = StreamIterator(transport.plaintext);
+      addTearDown(() async {
+        await rows.cancel();
+        await transport.close();
+        await pair.close();
+      });
+      transport.start();
+      for (var i = 0; i < count; i++) {
+        expect(await rows.moveNext(), isTrue);
+        expect(rows.current.length, size);
+        expect(rows.current.first, i % 2);
+        if (i % 512 == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 3));
+          expect(produced - (i + 1), lessThanOrEqualTo(3));
+        }
+      }
+    },
+  );
+
   for (final tail in [0, 17]) {
     test(
       'TLS input crosses full read windows with a $tail-byte tail',
@@ -118,6 +159,22 @@ void main() {
     expect(engine.writes, 2);
     expect(engine.overlapped, isFalse);
   });
+}
+
+final class _EchoTlsDriver extends _ScriptedTlsDriver {
+  Uint8List? pending;
+  @override
+  NativeTlsFeed feedEncrypted(Uint8List bytes) {
+    pending = bytes;
+    return NativeTlsFeed(0, bytes.length);
+  }
+
+  @override
+  NativeTlsRead readPlaintext({int capacity = 16384}) {
+    final data = pending;
+    pending = null;
+    return NativeTlsRead(data == null ? 1 : 0, data ?? Uint8List(0));
+  }
 }
 
 final class _RecordingTlsDriver extends _ScriptedTlsDriver {
