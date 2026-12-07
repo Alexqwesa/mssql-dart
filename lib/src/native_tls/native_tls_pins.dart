@@ -9,32 +9,32 @@
 /// Release tag whose helpers are pinned below.
 ///
 /// This may be older than the package version when native code is unchanged.
-const String nativeTlsPinnedReleaseTag = 'v0.5.10';
+const String nativeTlsPinnedReleaseTag = 'v0.5.12';
 
 /// Map of `<os>/<arch>` → lowercase hex SHA-256 of the dynamic library.
 ///
 /// Keys match [nativeTlsPinKey].
 const Map<String, String> nativeTlsPinnedSha256 = {
   'android/arm':
-      'e9477c26acd2de98a2a3c7c39b9a69372cfa0efce938b1c568ea543c66e49690',
+      'd4982d71230a5c3bce437c2640d5d3c076aa0176007d21f0570558d9092a2c91',
   'android/arm64':
-      '7350f46dd8d17b42fdd4f771d8ee4f3e7f497a38de1f39e336323ec1392656d0',
+      '2840f4dc1cfe0fcfc44393ab32179f26a8e3fd3d0ff2ede5527ad13f939acba9',
   'android/x64':
-      'd1a7e38b3f8746e3f596f33c89053a6fde3220f756952156d7eb30e4719109ea',
+      'c80113bfd3150b587c7ed912eb832b7fef397c9f94b909b95abd2502361a6957',
   'ios/iphoneos/arm64':
-      '6b6e820b289ab35521297af0826d128b8fed88499b265d18a49448359e5bc768',
+      'aec3ba40e7c570af8d21453cbdb2a6b4df7967cc2e4b456ee0bbac9421e5996f',
   'ios/iphonesimulator/arm64':
-      '36b8105ce88b24479053a7826ef2d9ed4a3e119814bb32001ce11c059d37f352',
+      'bf3c668dcc064fd90ed8e5dca4158f2355268abe0b1a010a800d3dd805303b81',
   'ios/iphonesimulator/x64':
-      'cc446be83600bec35d889b15c2208eef95883b99029006946ce14926e84a94bb',
+      '28ffe78848b5dff9ef0334bae18ad766a668b1da2af851bb9877b27bcbf056fa',
   'linux/x64':
-      'ec330078577dfaef66ad70016ca509e495950822698e74fd3484a05bf4abb567',
+      '3c452f095d78d73a6c7eb7cd1b946dabc0e68d0dc0a0d36296bba4e79ba6c29d',
   'macos/arm64':
-      '0039f401699a9144d8d8e598f8d64ff0fd10d2edcb39afa46763a5a9e95e7481',
+      'dee5fa19999a8fef849b992f9478e51631e05cf75482f6835e99ce2764b86658',
   'macos/x64':
-      '6e7c3464f9c3c69e50536586d76d192e2403c43be2db6e5fe3a7864ea00775c2',
+      '0086e2ecced0d4cd73e2c1ef2d92773fd81894a64de5b455b55cf3ca2559421d',
   'windows/x64':
-      'dc7244246ede163ca6ec0736784ab2254f7c8ec0a12449b11fa395f45f63391a',
+      '6e34ad9aa4a36b6b2cedbb950274969d8856c79ea3db306aff3ce3715c0e5777',
 };
 
 /// Stable pin map key for a native-assets target.
