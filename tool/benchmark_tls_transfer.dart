@@ -31,8 +31,9 @@ Future<({Duration bulk, Duration stream, int bytes})> benchmarkTlsTransfer(
           ),
         ],
       );
-      if (sent != count)
+      if (sent != count) {
         throw StateError('Bulk Load reported $sent of $count rows');
+      }
     }
     final bulk = clock.elapsed;
     clock.reset();

@@ -222,6 +222,12 @@ jobs:
             --concurrency=1 --timeout=120s --reporter=expanded \
             | tee force-tls-test.log
           ! grep -Eq '~[1-9][0-9]*' force-tls-test.log
+      - name: Measure encrypted streaming memory in an isolated Dart VM
+        env:
+          MSSQL_LIVE_TESTS: "1"
+          MSSQL_PORT: "14335"
+          MSSQL_PASSWORD: "Strong_test_password_123!"
+        run: dart test test/live/tls_slow_consumer_test.dart --reporter=expanded
       - name: Tear down
         if: always()
         run: |
@@ -275,6 +281,7 @@ jobs:
             ! -name 'integration_test.dart' \
             ! -name 'tls_certificate_live_test.dart' \
             ! -name 'tls_force_encrypt_stress_test.dart' \
+            ! -name 'tls_slow_consumer_test.dart' \
             ! -name 'connection_churn_live_test.dart' \
             | sort | tr '\n' ' ')
           dart test $TEST_FILES --timeout=90s --reporter=expanded --coverage=coverage \
