@@ -499,7 +499,7 @@ jobs:
           bash .github/tests/apple_smoke_certs.sh build/apple-smoke
           cd build/apple-smoke
           flutter pub get
-      - name: Run iOS Simulator Flutter smoke test
+      - name: Prepare iOS simulator trust store
         working-directory: build/apple-smoke
         timeout-minutes: 10
         run: |
@@ -509,7 +509,15 @@ jobs:
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl keychain "$DEVICE" add-root-cert hostname-ca.der
-          flutter test integration_test/native_tls_smoke_test.dart -d "$DEVICE"
+          xcrun simctl shutdown "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          echo "SMOKE_SIMULATOR_ID=$DEVICE" >> "$GITHUB_ENV"
+      - name: Run iOS Simulator Flutter smoke test
+        working-directory: build/apple-smoke
+        timeout-minutes: 15
+        run: |
+          flutter test --verbose --reporter expanded \
+            integration_test/native_tls_smoke_test.dart -d "$SMOKE_SIMULATOR_ID"
       - name: Build unsigned iOS device application
         working-directory: build/apple-smoke
         run: |
