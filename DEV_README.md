@@ -174,6 +174,13 @@ and the consumer build hook reuse and verify those existing Release assets.
 
 2. **Choose the release path**
 
+   To recover after tagging, open the **original** Actions run and choose
+   **Re-run failed jobs** (CLI: `gh run rerun RUN_ID --failed`). The release
+   job reuses the original prepared artifact and pinned commit. It checks
+   existing asset digests before uploading missing files to a draft. Recovery
+   requires the run artifact to still be available. A fresh dispatch with an
+   existing version tag is refused.
+
    If native code or its toolchain changed, run **Release native assets**. The
    workflow builds and pins fresh helpers, creates the package tag, uploads the
    assets, and starts Publish. Pick the release branch in the UI:

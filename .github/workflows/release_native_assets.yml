@@ -19,20 +19,21 @@ jobs:
   native-build:
     uses: ./.github/workflows/native-tls-build.yml
 
-  pin-and-tag:
-    name: Pin, tag, and upload release assets
+  prepare:
+    name: Pin and preserve tested release assets
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.pins.outputs.sha }}
     needs: native-build
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
-      id-token: write
-      attestations: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           # Same branch as "Use workflow from" / gh --ref.
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -107,16 +108,38 @@ jobs:
           git push origin "HEAD:${GITHUB_REF_NAME}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Create and push tag
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-          SHA: ${{ steps.pins.outputs.sha }}
-        run: |
-          set -euo pipefail
-          git tag -a "$TAG" -m "Release $TAG" "$SHA"
-          git push origin "refs/tags/${TAG}"
-          echo "Pushed ${TAG} → ${SHA}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepared-native-release
+          path: release-binaries/
+          if-no-files-found: error
 
+  release:
+    name: Tag and publish the prepared release
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepared-native-release
+          path: release-binaries
+      - name: Test release recovery
+        run: python3 -m unittest discover -s .github/tests -p test_release_assets.py
+      - name: Create or verify the release tag
+        run: python3 .github/scripts/release_assets.py tag
       - name: Attest release zips and binaries
         uses: actions/attest@v4
         with:
@@ -133,32 +156,10 @@ jobs:
             release-binaries/ios-iphonesimulator-arm64-libmssql_tls.dylib
             release-binaries/ios-iphonesimulator-x86_64-libmssql_tls.dylib
 
-      - name: Create draft GitHub Release with assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          SHA: ${{ steps.pins.outputs.sha }}
-        run: |
-          set -euo pipefail
-
-          gh release create "$TAG" release-binaries/*.zip \
-            --draft \
-            --verify-tag \
-            --generate-notes \
-            --target "$SHA"
-
-      - name: Publish immutable GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gh release edit "$TAG" --draft=false
+      - name: Verify existing assets and publish the complete release
+        run: python3 .github/scripts/release_assets.py upload
 
       - name: Trigger Publish on the new tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
         run: |
           # Tag pushes authenticated as GITHUB_TOKEN do not start other
           # workflows; dispatch Publish explicitly on the tag ref after the
