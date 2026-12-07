@@ -51,6 +51,26 @@ void main() {
     },
   );
 
+  test('consumer can close transport inside a plaintext callback', () async {
+    final pair = await TdsSocketPair.open();
+    addTearDown(pair.close);
+    final engine = _CloseTrackingDriver();
+    final transport = NativeTlsTransport(
+      socket: pair.client,
+      reader: ChunkedStreamReader(Stream.value(Uint8List(8))),
+      engine: engine,
+    );
+    final closed = Completer<void>();
+    final sub = transport.plaintext.listen((_) {
+      closed.complete(transport.close());
+    });
+    transport.start();
+    await Future.wait([closed.future, sub.asFuture<void>()])
+        .timeout(const Duration(seconds: 2));
+    expect(engine.disposed, isTrue);
+    expect(engine.drainsAfterClose, 0);
+  });
+
   for (final tail in [0, 17]) {
     test(
       'TLS input crosses full read windows with a $tail-byte tail',
@@ -175,6 +195,19 @@ final class _EchoTlsDriver extends _ScriptedTlsDriver {
     pending = null;
     return NativeTlsRead(data == null ? 1 : 0, data ?? Uint8List(0));
   }
+}
+
+final class _CloseTrackingDriver extends _EchoTlsDriver {
+  var disposed = false;
+  var drainsAfterClose = 0;
+  @override
+  NativeTlsRead drainEncrypted({int capacity = 16384}) {
+    if (disposed) drainsAfterClose++;
+    return super.drainEncrypted(capacity: capacity);
+  }
+
+  @override
+  void dispose() => disposed = true;
 }
 
 final class _RecordingTlsDriver extends _ScriptedTlsDriver {

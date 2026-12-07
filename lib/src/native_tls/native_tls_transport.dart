@@ -122,8 +122,9 @@ final class NativeTlsTransport {
 
   void _schedule() {
     if (_runner != null || _closed || _failure != null) return;
-    if (_writeNeedsInput && _incoming.isEmpty && !_ended && !_drainRequested)
+    if (_writeNeedsInput && _incoming.isEmpty && !_ended && !_drainRequested) {
       return;
+    }
     _runner = Future.microtask(_run).whenComplete(() {
       _runner = null;
       _signalReader();
@@ -162,6 +163,7 @@ final class NativeTlsTransport {
           await _flushCiphertext();
           if (_closed) return;
           _emitPlaintext();
+          if (_closed) return;
           if (feed.consumed < input.length) {
             if (feed.consumed == 0) {
               throw StateError('Native TLS accepted no encrypted input bytes.');
@@ -178,6 +180,7 @@ final class NativeTlsTransport {
           await _flushCiphertext();
           if (_closed) return;
           _emitPlaintext();
+          if (_closed) return;
           // A memory-BIO write may report WANT_READ before the ciphertext it
           // produced is flushed. Retry once after that local progress; later
           // WANT_READ states wait for the reader to queue peer records.
@@ -186,6 +189,7 @@ final class NativeTlsTransport {
             await _flushCiphertext();
             if (_closed) return;
             _emitPlaintext();
+            if (_closed) return;
           }
           progressed = true;
           if (code == _ok) {
@@ -283,7 +287,8 @@ final class NativeTlsTransport {
       request.done.completeError(error);
     }
     _engine.dispose();
-    unawaited(_plaintext.close());
+    // A synchronous plaintext listener may close from inside its data event.
+    scheduleMicrotask(_plaintext.close);
     _socket.destroy();
   }
 
