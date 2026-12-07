@@ -49,6 +49,7 @@ abstract interface class NativeTlsDriver {
 
 /// Minimal FFI owner for one OpenSSL memory-BIO TLS session.
 final class NativeTlsEngine implements Finalizable, NativeTlsDriver {
+  static final _empty = Uint8List(0);
   static final _finalizer = NativeFinalizer(
     loadMssqlTls()
         .lookup<NativeFunction<Void Function(Pointer<Void>)>>(
@@ -58,6 +59,7 @@ final class NativeTlsEngine implements Finalizable, NativeTlsDriver {
   );
 
   final DynamicLibrary _library;
+  _ReadBuffer? _readBuffer;
   late final Pointer<Void> _handle;
   late final Pointer<NativeFunction<Void Function(Pointer<Void>)>> _destroy;
   late final int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<IntPtr>)
@@ -212,23 +214,50 @@ final class NativeTlsEngine implements Finalizable, NativeTlsDriver {
     int Function(Pointer<Void>, Pointer<Uint8>, int, Pointer<IntPtr>) call,
     int capacity,
   ) {
-    final output = calloc<Uint8>(capacity);
-    final written = calloc<IntPtr>();
-    try {
-      final code = call(_handle, output, capacity, written);
-      return NativeTlsRead(
-        code,
-        Uint8List.fromList(output.asTypedList(written.value)),
-      );
-    } finally {
-      calloc.free(written);
-      calloc.free(output);
+    if (capacity < 0) throw RangeError.value(capacity, 'capacity');
+    var buffer = _readBuffer;
+    if (buffer == null || buffer.bytes.length < capacity) {
+      buffer = _ReadBuffer(capacity);
+      _readBuffer = buffer;
     }
+    buffer.written.value = 0;
+    final code = call(_handle, buffer.data, capacity, buffer.written);
+    final length = buffer.written.value;
+    if (length < 0 || length > capacity) {
+      throw StateError('Native TLS returned $length bytes for capacity $capacity');
+    }
+    if (length == 0) return NativeTlsRead(code, _empty);
+    final bytes = Uint8List.sublistView(buffer.bytes, 0, length);
+    if (length * 2 >= buffer.bytes.length) {
+      // The returned view owns the allocation. Subsequent reads need new storage.
+      _readBuffer = null;
+      return NativeTlsRead(code, bytes);
+    }
+    // Keep short fragments compact and reuse scratch space for empty reads.
+    return NativeTlsRead(code, Uint8List.fromList(bytes));
   }
 
   @override
   void dispose() {
+    _readBuffer = null;
     _finalizer.detach(this);
     _destroy.asFunction<void Function(Pointer<Void>)>()(_handle);
+  }
+}
+
+// One allocation holds the aligned size_t and the output bytes. Keeping the
+// finalizer on the typed list also covers views retained after engine disposal.
+final class _ReadBuffer {
+  final Pointer<IntPtr> written;
+  final Pointer<Uint8> data;
+  final Uint8List bytes;
+
+  _ReadBuffer._(this.written, this.data, this.bytes);
+
+  factory _ReadBuffer(int capacity) {
+    final header = sizeOf<IntPtr>();
+    final allocation = calloc<Uint8>(header + capacity);
+    final storage = allocation.asTypedList(header + capacity, finalizer: calloc.nativeFree);
+    return _ReadBuffer._(allocation.cast(), allocation + header, Uint8List.sublistView(storage, header));
   }
 }
