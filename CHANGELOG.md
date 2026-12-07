@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.12
+
+* Linux x64: build and test the native TLS helper on Debian 12 (glibc 2.36).
+  Encrypted connections on that runtime can now load the bundled helper.
+* Azure AD login now requires an active TLS transport before sending a bearer token.
+* Native TLS writes wait for peer input when OpenSSL requests it. Encrypted
+  connections can continue reading beyond 2 GiB of cumulative traffic.
+* Streaming queries now report a timeout even after delivering rows. The
+  connection can be reused after SQL Server acknowledges cancellation and is
+  closed if the acknowledgement times out.
+* The pool now closes a connection if shutdown occurs while its session is
+  being reset for reuse.
+* Added live SQL Server coverage for schema migrations, competing writes,
+  deadlock recovery, and mixed transactions with savepoints.
+
 ## 0.5.11
 
 * TLS (Windows): fixed a Windows-specific build failure where DLL file locking
