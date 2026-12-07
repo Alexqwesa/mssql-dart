@@ -70,7 +70,7 @@ build_abi() {
     export PATH="$llvm_bin:$PATH"
     ./Configure "$openssl_target" no-shared no-tests no-apps no-module \
       -D__ANDROID_API__="$android_api" \
-      --prefix="$prefix" --openssldir=/etc/ssl
+      --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl
     make -j"$jobs"
     make install_sw
   )
@@ -78,7 +78,8 @@ build_abi() {
   local openssl_include="$prefix/include"
   local openssl_crypto="$prefix/lib/libcrypto.a"
   local openssl_ssl="$prefix/lib/libssl.a"
-  if [[ ! -f "$openssl_include/openssl/ssl.h" || ! -f "$openssl_crypto" || ! -f "$openssl_ssl" ]]; then
+  local pc_dir="$prefix/lib/pkgconfig"
+  if [[ ! -f "$openssl_include/openssl/ssl.h" || ! -f "$openssl_crypto" || ! -f "$openssl_ssl" || ! -f "$pc_dir/openssl.pc" ]]; then
     echo "OpenSSL install incomplete under $prefix:" >&2
     find "$prefix" -maxdepth 3 \( -name '*.a' -o -name 'ssl.h' \) -print >&2 || true
     exit 1
@@ -87,7 +88,17 @@ build_abi() {
   # NDK toolchain sets FIND_ROOT_PATH_MODE_*=ONLY, so FindOpenSSL ignores a
   # host-side OPENSSL_ROOT_DIR unless we pass absolute library/include paths
   # (or widen the find modes).
+  # FindOpenSSL also reads Libs.private via pkg-config for static linkage.
+  # Use only this ABI's metadata, including when CMake reconfigures at build time.
+  local -x PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir"
+  for module in openssl libssl libcrypto; do
+    if [[ "$(pkg-config --variable=pcfiledir "$module")" != "$pc_dir" ]]; then
+      echo "Expected $module metadata for $abi in $pc_dir" >&2
+      exit 1
+    fi
+  done
   cmake -S "$root/native" -B "$cmake_build" -G Ninja \
+    -DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=FALSE \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTING=OFF \
     -DANDROID_ABI="$abi" \
