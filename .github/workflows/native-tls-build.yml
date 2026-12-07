@@ -24,9 +24,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
         with: { sdk: stable }
-      - name: Install Linux native dependencies
+      - name: Build and test Linux helper on glibc 2.36
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libssl-dev
+        run: |
+          docker build --pull --platform linux/amd64 -f native/linux-x64.Dockerfile \
+            --output type=local,dest=build/native native
       - name: Install Windows OpenSSL (vcpkg)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -46,7 +48,8 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with: { arch: x64 }
-      - name: Configure and test native helper
+      - name: Configure and test Windows native helper
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           cmake -S native -B build/native -G Ninja -DBUILD_TESTING=ON \

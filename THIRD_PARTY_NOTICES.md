@@ -1,9 +1,10 @@
 # Third-Party Notices
 
-## OpenSSL 3.5.7
+## OpenSSL
 
-The native TLS helper includes OpenSSL 3.5.7. OpenSSL is licensed under the
-Apache License, Version 2.0.
+The Linux x64 release helper includes OpenSSL from Debian 12's `libssl-dev`.
+Android and Apple builds include OpenSSL 3.5.7. Windows builds use OpenSSL
+from vcpkg. OpenSSL is licensed under the Apache License, Version 2.0.
 
 Copyright (c) 1998-2026 The OpenSSL Project Authors.
 

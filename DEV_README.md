@@ -91,6 +91,21 @@ Copies `mssql_tls.dll` to `native/bin/windows-x64/`.
 
 ### Linux
 
+To build the Linux x64 release helper with the same glibc 2.36 baseline
+used by CI, run this from the repository root:
+
+```bash
+docker build --pull --platform linux/amd64 -f native/linux-x64.Dockerfile \
+  --output type=local,dest=build/linux-glibc236 native
+```
+
+The build runs the native TLS tests on Debian 12 and exports
+`build/linux-glibc236/libmssql_tls.so`. For an existing application bundle,
+copy it over the bundled helper in the runtime image, or install it separately
+and set `MSSQL_TLS_LIBRARY` to its absolute path before starting the service.
+To distribute a new baseline through pub.dev, run **Release native assets**
+for the new package version so the build hook picks up the new binary and hash.
+
 Dependencies: a C++17 toolchain, CMake ≥ 3.24, Ninja, and OpenSSL headers
 (`libssl-dev` on Debian/Ubuntu).
 
