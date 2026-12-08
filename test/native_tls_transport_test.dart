@@ -5,8 +5,13 @@ import 'dart:typed_data';
 import 'package:async/async.dart';
 import 'package:mssql_driver_with_native_tls/src/native_tls/native_tls_engine.dart';
 import 'package:mssql_driver_with_native_tls/src/native_tls/native_tls_transport.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/buf.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/constants.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/token_stream.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/transport.dart';
 import 'package:test/test.dart';
 
+import 'helpers/scripted_tds_server.dart';
 import 'helpers/tds_socket.dart';
 
 void main() {
@@ -50,6 +55,81 @@ void main() {
       }
     },
   );
+
+  for (final resume in [true, false]) {
+    test(
+      'paused row reader with encrypted data and blocked Attention (resume=$resume)',
+      () async {
+        final pair = await TdsSocketPair.open();
+        final buf = TdsBuffer(pair.client);
+        final engine = _AttentionTlsDriver();
+        final tls = NativeTlsTransport(
+          socket: pair.client,
+          reader: buf.rawReader,
+          engine: engine,
+        );
+        buf.replaceTransport(NativeTlsTdsTransport(tls));
+        final parser = TokenStream(buf);
+        final rows = StreamIterator(parser.streamQueryResponse());
+        addTearDown(() async {
+          await tls.close();
+          await rows.cancel();
+          await pair.close();
+        });
+        tls.start();
+
+        final result = scriptedIntResult('n');
+        // Hold the final 13-byte DONE until the consumer has paused after row 1.
+        final done = result.sublist(result.length - 13);
+        await tdsSend(
+          pair.server,
+          tdsPacket(
+            type: packReply,
+            body: result.sublist(0, result.length - 13),
+            eom: false,
+          ),
+        );
+        expect(await rows.moveNext(), isTrue);
+        expect(rows.current.$2.single, 1);
+
+        final write = buf.sendAttention(
+          timeout: resume
+              ? const Duration(seconds: 5)
+              : const Duration(milliseconds: 500),
+          abort: () => unawaited(tls.close()),
+        );
+        final sent = expectLater(
+          write,
+          resume ? completes : throwsA(isA<TimeoutException>()),
+        );
+        await engine.waiting.future;
+        await tdsSend(pair.server, tdsPacket(type: packReply, body: done));
+        await engine.applicationDataReceived.future;
+        expect(engine.plaintextQueue, isNotEmpty);
+        if (resume) {
+          await tdsSend(
+            pair.server,
+            Uint8List.fromList([0xff]),
+          ); // TLS control input unblocks the write.
+          await sent;
+          final wire = await ChunkedStreamReader(pair.server)
+              .readChunk(headerSize);
+          expect(wire, [packAttention, statusEOM, 0, headerSize, 0, 0, 1, 0]);
+          expect(buf.attentionSent, isTrue);
+          final ack = List<int>.from(done)..[1] = doneFlagAttn;
+          await tdsSend(pair.server, tdsPacket(type: packReply, body: ack));
+          expect(await rows.moveNext(), isFalse);
+          expect(parser.lastResponseCancelled, isTrue);
+          expect(buf.attentionOutstanding, isFalse);
+        } else {
+          await sent;
+          expect(engine.disposed, isTrue);
+          await expectLater(rows.moveNext(), throwsStateError);
+          expect(parser.lastResponseCancelled, isFalse);
+        }
+      },
+    );
+  }
 
   test('consumer can close transport inside a plaintext callback', () async {
     final pair = await TdsSocketPair.open();
@@ -200,6 +280,56 @@ void main() {
     expect(engine.writes, 2);
     expect(engine.overlapped, isFalse);
   });
+}
+
+/// Treats TDS packets as decrypted application records and 0xff as a TLS
+/// control record. Attention requires that control record to finish writing.
+final class _AttentionTlsDriver extends _ScriptedTlsDriver {
+  final plaintextQueue = Queue<Uint8List>();
+  final waiting = Completer<void>();
+  final applicationDataReceived = Completer<void>();
+  Uint8List? blocked;
+  var controlReceived = false;
+  var disposed = false;
+
+  @override
+  NativeTlsFeed feedEncrypted(Uint8List bytes) {
+    if (bytes.length == 1 && bytes.single == 0xff) {
+      controlReceived = true;
+    } else {
+      plaintextQueue.add(bytes);
+      if (blocked != null && !applicationDataReceived.isCompleted) {
+        applicationDataReceived.complete();
+      }
+    }
+    return NativeTlsFeed(0, bytes.length);
+  }
+
+  @override
+  NativeTlsRead readPlaintext({int capacity = 16384}) => plaintextQueue.isEmpty
+      ? NativeTlsRead(1, Uint8List(0))
+      : NativeTlsRead(0, plaintextQueue.removeFirst());
+
+  @override
+  bool get hasPendingWrite => blocked != null;
+
+  @override
+  int writePacket(Uint8List packet) {
+    blocked = packet;
+    waiting.complete();
+    return 1;
+  }
+
+  @override
+  int retryWrite() {
+    if (!controlReceived) return 1;
+    final packet = blocked!;
+    blocked = null;
+    return super.writePacket(packet);
+  }
+
+  @override
+  void dispose() => disposed = true;
 }
 
 final class _EchoTlsDriver extends _ScriptedTlsDriver {
