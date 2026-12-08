@@ -13,6 +13,7 @@ enum ScriptedFault {
   loginDrop,
   loginStall,
   requestWriteStall,
+  partialRequest,
   afterFirstRowDrop,
   afterFirstRowStall,
   afterFirstRowAck,
@@ -48,6 +49,8 @@ class ScriptedTdsServer {
   int loginPackets = 0;
   int attentionPackets = 0;
   int bulkPackets = 0;
+  final firstFragment = Completer<int>();
+  final resumeReads = Completer<void>();
 
   int get port => listener.port;
   Future<void> get sessionDone => _session;
@@ -65,6 +68,7 @@ class ScriptedTdsServer {
   }
 
   Future<void> close() async {
+    if (!resumeReads.isCompleted) resumeReads.complete();
     for (final socket in _sockets) {
       try {
         socket.destroy();
@@ -110,6 +114,13 @@ class ScriptedTdsServer {
         if (packet == null) return;
         if (packet.type == packAttention) attentionPackets++;
         if (packet.type == packBulkLoadBCP) bulkPackets++;
+        if (fault == ScriptedFault.partialRequest) {
+          if (!firstFragment.isCompleted && !packet.eom) {
+            firstFragment.complete(packet.type);
+            await resumeReads.future;
+          }
+          continue;
+        }
         final sql = _sqlText(packet);
         if (sql != null) {
           sqlTexts.add(sql);
@@ -196,7 +207,8 @@ class ScriptedTdsServer {
 }
 
 class _Packet {
-  _Packet(this.type, this.body);
+  _Packet(this.type, this.body, this.eom);
+  final bool eom;
   final int type;
   final Uint8List body;
 }
@@ -209,7 +221,7 @@ Future<_Packet?> _readPacket(ChunkedStreamReader<int> reader) async {
   final body = bodyLen > 0
       ? Uint8List.fromList(await reader.readChunk(bodyLen))
       : Uint8List(0);
-  return _Packet(header[0], body);
+  return _Packet(header[0], body, (header[1] & statusEOM) != 0);
 }
 
 String? _sqlText(_Packet packet) {

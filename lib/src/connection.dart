@@ -120,6 +120,7 @@ class MssqlConnection {
   late Socket _socket;
   bool _connected = false;
   bool _busy = false;
+  _RequestWrite _requestWrite = _RequestWrite.idle;
   _BulkCancellation? _activeBulk;
   String _currentDatabase = '';
 
@@ -496,7 +497,7 @@ class MssqlConnection {
     _busy = true;
     try {
       final budget = _queryDeadline(timeout);
-      await budget.send(() => _send(sql, parameters));
+      await _sendRequest(budget, () => _send(sql, parameters));
       final internal = await _awaitQuery(
         _tokenStream().processQueryResponse(),
         budget,
@@ -529,7 +530,7 @@ class MssqlConnection {
     _busy = true;
     try {
       final budget = _queryDeadline(timeout);
-      await budget.send(() => _send(sql, parameters));
+      await _sendRequest(budget, () => _send(sql, parameters));
       final sets = await _awaitQuery(
         _tokenStream().processAllQueryResponses(),
         budget,
@@ -580,7 +581,7 @@ class MssqlConnection {
 
     try {
       final budget = _queryDeadline(timeout);
-      await budget.send(() => _send(sql, parameters));
+      await _sendRequest(budget, () => _send(sql, parameters));
       if (effective != null) {
         deadline = Timer(budget.remaining!, () {
           timeoutError = MssqlException(
@@ -805,7 +806,7 @@ class MssqlConnection {
     cancellation.requestInFlight = true;
     try {
       final budget = _queryDeadline(timeout);
-      await budget.send(() => RpcRequest.sendBatch(_buf, sql));
+      await _sendRequest(budget, () => RpcRequest.sendBatch(_buf, sql));
       final result = await _awaitQuery(
         tokenStream.processQueryResponse(),
         budget,
@@ -864,7 +865,7 @@ class MssqlConnection {
     _busy = true;
     try {
       final budget = _queryDeadline(timeout);
-      await budget.send(() => RpcRequest.sendProcedure(_buf, procedure, parameters));
+      await _sendRequest(budget, () => RpcRequest.sendProcedure(_buf, procedure, parameters));
       final ts = _tokenStream();
       final sets = await _awaitQuery(
         ts.processAllQueryResponses(),
@@ -885,6 +886,8 @@ class MssqlConnection {
   ///
   /// No-op when the connection is idle. The in-flight [query] / [queryMultiple]
   /// / [queryStream] should finish after the server's Attention acknowledgement.
+  /// Cancelling while a SQL batch or RPC is being written closes the connection
+  /// and the operation throws [MssqlOperationCancelledException].
   /// For Bulk Load, prefer the operation-specific handle returned by
   /// [startBulkInsert]; this method delegates to that handle and waits until the
   /// connection is reusable. An unacknowledged Attention closes the connection.
@@ -899,10 +902,30 @@ class MssqlConnection {
     await _sendExplicitAttention();
   }
 
-  Future<void> _sendExplicitAttention() => _buf.sendAttention(
-        timeout: _attentionAckTimeout,
-        abort: _abortQuery,
-      );
+  Future<void> _sendExplicitAttention() async {
+    if (_requestWrite == _RequestWrite.sending) {
+      // Sending Attention between fragments leaves an incomplete TDS message.
+      _requestWrite = _RequestWrite.cancelled;
+      _abortQuery();
+      return;
+    }
+    await _buf.sendAttention(timeout: _attentionAckTimeout, abort: _abortQuery);
+  }
+
+  Future<void> _sendRequest(QueryDeadline budget, Future<void> Function() write) async {
+    _requestWrite = _RequestWrite.sending;
+    try {
+      await budget.send(write);
+      if (_requestWrite != _RequestWrite.cancelled) return;
+    } catch (_) {
+      if (_requestWrite != _RequestWrite.cancelled) rethrow;
+    } finally {
+      _requestWrite = _RequestWrite.idle;
+    }
+    throw const MssqlOperationCancelledException(
+      'Cancelled during request transmission',
+    );
+  }
 
   /// The database currently active on this connection.
   ///
@@ -1485,6 +1508,8 @@ class MssqlConnection {
     }
   }
 }
+
+enum _RequestWrite { idle, sending, cancelled }
 
 final class _BulkCancellation {
   final Completer<bool> transferStarted = Completer<bool>();

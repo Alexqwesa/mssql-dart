@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:mssql_driver_with_native_tls/mssql_driver_with_native_tls.dart';
 import 'package:mssql_driver_with_native_tls/src/query_deadline.dart';
+import 'package:mssql_driver_with_native_tls/src/tds/constants.dart';
 import 'package:test/test.dart';
 
 import 'helpers/scripted_tds_server.dart';
@@ -39,6 +40,26 @@ void main() {
           (e) => e.message, 'timeout', contains('Query timed out'),
         ))).timeout(const Duration(seconds: 4));
         expect(conn.isOpen, isFalse);
+      });
+    }
+
+    for (final rpc in [false, true]) {
+      test('explicit cancel closes a partially written ${rpc ? "RPC" : "SQL batch"}', () async {
+        final server = await ScriptedTdsServer.bind(ScriptedFault.partialRequest);
+        addTearDown(server.close);
+        final conn = await _connect(server, queryTimeout: null);
+        addTearDown(conn.close);
+        final payload = 'x' * (8 * 1024 * 1024);
+        final operation = rpc ? conn.call('proc', {'p': payload}) : conn.query(payload);
+        final cancelled = expectLater(operation, throwsA(isA<MssqlOperationCancelledException>()));
+        expect(await server.firstFragment.future, rpc ? packRPCRequest : packSQLBatch);
+        await conn.cancel();
+        expect(conn.isOpen, isFalse);
+        await cancelled.timeout(const Duration(seconds: 5));
+        await expectLater(conn.query('SELECT 2'), throwsStateError);
+        server.resumeReads.complete();
+        await server.sessionDone;
+        expect(server.attentionPackets, 0);
       });
     }
 
