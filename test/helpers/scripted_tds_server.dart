@@ -14,6 +14,8 @@ enum ScriptedFault {
   loginStall,
   requestWriteStall,
   partialRequest,
+  normalDoneBeforeAck,
+  errorDoneWithoutAck,
   afterFirstRowDrop,
   afterFirstRowStall,
   afterFirstRowAck,
@@ -49,6 +51,7 @@ class ScriptedTdsServer {
   int loginPackets = 0;
   int attentionPackets = 0;
   int bulkPackets = 0;
+  final normalDoneSent = Completer<void>();
   final firstFragment = Completer<int>();
   final resumeReads = Completer<void>();
 
@@ -126,6 +129,28 @@ class ScriptedTdsServer {
           sqlTexts.add(sql);
           if (sql.toUpperCase().contains('COMMIT TRANSACTION')) {
             commitPackets++;
+          }
+        }
+        if (fault == ScriptedFault.normalDoneBeforeAck ||
+            fault == ScriptedFault.errorDoneWithoutAck) {
+          if (sql != null && sqlTexts.length == 1) {
+            client.add(tdsPacket(type: packReply, body: _messageToken(tokenInfo), eom: false));
+            await client.flush();
+            continue;
+          }
+          if (packet.type == packAttention) {
+            client.add(tdsPacket(type: packReply, body: [
+              if (fault == ScriptedFault.errorDoneWithoutAck)
+                ..._messageToken(tokenError),
+              ..._doneToken(),
+            ]));
+            await client.flush();
+            normalDoneSent.complete();
+            if (fault == ScriptedFault.errorDoneWithoutAck) continue;
+            await resumeReads.future;
+            client.add(tdsPacket(type: packReply, body: _doneToken(flags: doneFlagAttn)));
+            await client.flush();
+            continue;
           }
         }
         if (_faultOn(packet, sql)) {
@@ -280,6 +305,15 @@ Uint8List scriptedDatabaseResult(String database) {
   out.add(envBytes);
   out.add(_doneToken());
   return Uint8List.fromList(out.toBytes());
+}
+
+List<int> _messageToken(int token) {
+  final body = BytesBuilder();
+  writeUint32LE(body, 50000);
+  body.add([1, token == tokenError ? 16 : 0]);
+  body.add([0, 0, 0, 0]); // Empty message, server name and procedure name.
+  writeUint32LE(body, 1);
+  return [token, body.length, 0, ...body.takeBytes()];
 }
 
 List<int> _doneToken({int flags = doneFlagFinal, int rowCount = 0}) {

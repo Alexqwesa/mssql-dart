@@ -507,7 +507,7 @@ class MssqlConnection {
       _closeIfTransportDead(error);
       rethrow;
     } finally {
-      _busy = false;
+      _finishRequest();
     }
   }
 
@@ -537,7 +537,7 @@ class MssqlConnection {
       );
       return MssqlMultiResult(sets);
     } finally {
-      _busy = false;
+      _finishRequest();
     }
   }
 
@@ -614,7 +614,7 @@ class MssqlConnection {
         // Prefer [cancel] instead of breaking when reuse is required.
         abortStream();
       }
-      _busy = false;
+      _finishRequest();
     }
     if (timeoutError != null) throw timeoutError!;
   }
@@ -792,7 +792,7 @@ class MssqlConnection {
       if (identical(_activeBulk, cancellation)) {
         _activeBulk = null;
       }
-      _busy = false;
+      _finishRequest();
       cancellation.done.complete();
     }
   }
@@ -878,7 +878,7 @@ class MssqlConnection {
         resultSets: [for (final s in sets) MssqlResult.fromInternal(s)],
       );
     } finally {
-      _busy = false;
+      _finishRequest();
     }
   }
 
@@ -1447,6 +1447,13 @@ class MssqlConnection {
     _socket.destroy();
   }
 
+  void _finishRequest() {
+    // A late cancellation may arrive after the response parser's final DONE
+    // check. Once the reader exits, an outstanding exchange prevents reuse.
+    if (_connected && _buf.attentionOutstanding) _abortQuery();
+    _busy = false;
+  }
+
   Future<T> _awaitQuery<T>(Future<T> response, QueryDeadline budget) async {
     try {
       final remaining = budget.remaining;
@@ -1457,7 +1464,11 @@ class MssqlConnection {
       rethrow;
     } on TimeoutException {
       // The token parser clears attentionSent only after consuming DONE_ATTN.
-      final ack = response.then<void>((_) {}, onError: (Object error) {
+      final ack = response.then<void>((_) {
+        if (_buf.attentionSent) {
+          throw StateError('Response finished without an Attention acknowledgement');
+        }
+      }, onError: (Object error) {
         if (error is MssqlProtocolLimitException || _buf.attentionSent) throw error;
       });
       try {

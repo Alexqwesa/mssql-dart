@@ -63,6 +63,48 @@ void main() {
       });
     }
 
+    for (final timedOut in [false, true]) {
+      test('normal DONE before Attention ACK keeps the session busy (timeout=$timedOut)', () async {
+        final server = await ScriptedTdsServer.bind(ScriptedFault.normalDoneBeforeAck);
+        addTearDown(server.close);
+        final conn = await _connect(server, queryTimeout: null);
+        addTearDown(conn.close);
+        final reading = Completer<void>();
+        conn.onInfoMessage = (_) => reading.complete();
+        final result = conn.query('SELECT 1', const {},
+            timedOut ? const Duration(milliseconds: 200) : null);
+        final finished = expectLater(result, timedOut
+            ? throwsA(isA<MssqlException>().having((e) => e.message, 'message', contains('timed out')))
+            : completes);
+        await reading.future;
+        if (!timedOut) await conn.cancel();
+        await server.normalDoneSent.future;
+        await expectLater(conn.query('SELECT 2'), throwsStateError);
+        server.resumeReads.complete();
+        await finished;
+        await conn.query('SELECT 3');
+        expect(server.sqlTexts, ['SELECT 1', 'SELECT 3']);
+        expect(server.attentionPackets, 1);
+      });
+    }
+
+    test('SQL error ending a response without DONE_ATTN closes the session', () async {
+      final server = await ScriptedTdsServer.bind(ScriptedFault.errorDoneWithoutAck);
+      addTearDown(server.close);
+      final conn = await _connect(server, queryTimeout: null);
+      addTearDown(conn.close);
+      final reading = Completer<void>();
+      conn.onInfoMessage = (_) => reading.complete();
+      final finished = expectLater(conn.queryMultiple('SELECT 1'),
+          throwsA(isA<MssqlException>().having((e) => e.errorCode, 'error code', 50000)));
+      await reading.future;
+      await conn.cancel();
+      await finished;
+      expect(conn.isOpen, isFalse);
+      await expectLater(conn.query('SELECT 2'), throwsStateError);
+      expect(server.attentionPackets, 1);
+    });
+
     for (final blockWrite in [true, false]) {
       test('cancellation deadline includes ${blockWrite ? "write" : "ACK"}', () async {
         final stalled = Completer<void>();

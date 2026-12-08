@@ -24,6 +24,9 @@ class TdsBuffer {
   Completer<void>? _attentionWrite;
   Timer? _attentionDeadline;
 
+  /// An exchange ends only after both the write and DONE_ATTN have completed.
+  bool get attentionOutstanding => _attentionWrite != null;
+
   void acknowledgeAttention() {
     _attentionSent = false;
     _finishAttentionIfAcknowledged();
