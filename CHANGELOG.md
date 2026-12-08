@@ -4,7 +4,9 @@
 
 * Query timeouts now cover sending the request as well as reading the response.
   Cancelling a query bounds both the Attention write and its acknowledgement.
-  The driver closes the connection if cancellation cannot finish safely.
+  Cancelling during SQL batch or RPC transmission closes the connection.
+  After transmission, reuse requires a completed Attention write and a
+  DONE_ATTN acknowledgement from SQL Server.
 * Encrypted row streams now pause socket reads when the consumer falls behind.
   Native TLS reads reuse scratch storage and avoid copying full output buffers.
 * During encrypted Bulk Load, Attention follows the first accepted data packet.
