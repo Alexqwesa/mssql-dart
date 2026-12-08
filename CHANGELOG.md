@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.13
+
+* Query timeouts now cover sending the request as well as reading the response.
+  Cancelling a query bounds both the Attention write and its acknowledgement.
+  The driver closes the connection if cancellation cannot finish safely.
+* Encrypted row streams now pause socket reads when the consumer falls behind.
+  Native TLS reads reuse scratch storage and avoid copying full output buffers.
+* During encrypted Bulk Load, Attention follows the first accepted data packet.
+  After SQL Server acknowledges cancellation, the connection can be reused.
+* Pool shutdown closes connections that finish opening or validating after
+  shutdown starts. Regression tests also cover shutdown during database reset.
+* Added an encrypted Bulk Load and streaming benchmark and a 256 MiB
+  slow-consumer test. Interrupted native releases can resume from their
+  original build artifacts and verify existing assets before uploading more.
+
 ## 0.5.12
 
 * Linux x64: build and test the native TLS helper on Debian 12 (glibc 2.36).
